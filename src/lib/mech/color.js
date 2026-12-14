@@ -38,3 +38,11 @@ export function colorMemo(seed) {
     return c;
   };
 }
+
+// a recoloring from one palette to another, entry for entry: shapes keep their
+// identity (same shape -> same color) in the host's own colors. Colors are
+// shared array references, so the lookup is by reference.
+export function paletteMap(from, to) {
+  const map = new Map(from.map((c, i) => [c, to[i % to.length]]));
+  return (c) => map.get(c) ?? c;
+}

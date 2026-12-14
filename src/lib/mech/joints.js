@@ -34,7 +34,7 @@ import {
 
 export const HPI = Math.PI / 2;
 
-const JOINT_DEFAULTS = {
+export const JOINT_DEFAULTS = {
   // pinOut = how far the pin pokes past the outer clevis's outboard lug faces;
   // 0 keeps it inside the clevis (clamped to PIN_OUT_MIN, not truly flush)
   hinge: {
@@ -99,7 +99,7 @@ export function hingeDims(p = {}) {
   };
 }
 
-function ballDims(p = {}) {
+export function ballDims(p = {}) {
   const q = { ...JOINT_DEFAULTS.ball, ...p };
   return {
     ...q,

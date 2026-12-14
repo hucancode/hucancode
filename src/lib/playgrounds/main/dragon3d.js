@@ -1,14 +1,14 @@
 import { clamp } from "#lib/math/scalar.js";
 import { D3, BODY_LEN, SP3, D3_STYLE, D3_MECH_SCALE } from "./config.js";
 import { createDragonRig } from "#lib/mech/dragon/rig.js";
-import { assembleModel } from "#lib/mech/build-anim.js";
-import { PALETTE as MECH_PALETTE } from "#lib/mech/color.js";
+import { assembleModel, refPoseCache } from "#lib/mech/build-anim.js";
+import { PALETTE as MECH_PALETTE, paletteMap } from "#lib/mech/color.js";
+import { createPlacer, rideFromCurve } from "#lib/mech/place.js";
 
 // Site palette (app.css custom properties) for the mech dragon on this page —
 // the /mech playground keeps its own curated palette. Index-aligned with
 // MECH_PALETTE so the lego identity property (same shape -> same color)
-// carries over; remap is by palette-entry reference (colorOf returns shared
-// arrays). Light set reads on paper #f2ecbc, dark set on paper #16161d.
+// carries over. Light set reads on paper #f2ecbc, dark set on paper #16161d.
 const SITE_LIGHT = [
   "#1e2736",
   "#95bbfa",
@@ -45,18 +45,13 @@ const SITE_DARK = [
   "#d7e0fe",
   "#dcd7ba",
 ].map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255));
-const SITE_LIGHT_MAP = new Map(
-  MECH_PALETTE.map((c, i) => [c, SITE_LIGHT[i % SITE_LIGHT.length]]),
-);
-const SITE_DARK_MAP = new Map(
-  MECH_PALETTE.map((c, i) => [c, SITE_DARK[i % SITE_DARK.length]]),
-);
+const siteLight = paletteMap(MECH_PALETTE, SITE_LIGHT);
+const siteDark = paletteMap(MECH_PALETTE, SITE_DARK);
 const _darkMQ =
   typeof window !== "undefined"
     ? window.matchMedia("(prefers-color-scheme: dark)")
     : null;
-const siteColor = (c) =>
-  (_darkMQ?.matches ? SITE_DARK_MAP : SITE_LIGHT_MAP).get(c) || c;
+const siteColor = (c) => (_darkMQ?.matches ? siteDark : siteLight)(c);
 
 // Fill N*16 column-major frame buffer by sampling sample(arc)->{p,tg} at N
 // equal-arc-length steps over [0, total). Each frame = 3D orthonormal basis from
@@ -103,27 +98,6 @@ function fillFrames(frames, N, total, sample) {
   }
 }
 
-// main world is z-up, the mech rig is y-up. Proper rotation R = rotX(-90deg):
-// rig (x,y,z) = main (x, z, -y); inverse: main = rig (x, -z, y). The path is
-// also scaled by k so the rig-space dragon (rig.pitch long) spans exactly
-// bodyArc of the main-world curve; instance transforms are scaled back by 1/k.
-function rigPath(sample, totalMain, k) {
-  const total = totalMain * k;
-  const posAt = (s) => {
-    const p = sample(s / k);
-    return [p.x * k, p.z * k, -p.y * k];
-  };
-  const eps = total / 2000;
-  const tangentAt = (s) => {
-    const a = posAt(s - eps),
-      b = posAt(s + eps);
-    const v = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    const l = Math.hypot(v[0], v[1], v[2]) || 1;
-    return [v[0] / l, v[1] / l, v[2] / l];
-  };
-  return { total, posAt, tangentAt };
-}
-
 export function createDragon3d({ timing }) {
   const rig = D3_STYLE === "mech" ? createDragonRig(1) : null; // compiled once, posed per frame
   let frames = null; // transition buffer (curvePath roam2 window + loop3), N*16 (obj style only)
@@ -138,6 +112,7 @@ export function createDragon3d({ timing }) {
   let _connLen = 0; // connector spur arc length (branch point -> ring entry)
   let _loopIn = 0; // headArc where the pure ring begins
   let _k = 1; // rig units per main-world unit
+  let placeInMain = null; // rig items -> main-world items
   let _mechLen = 1; // mech dragon spine length in main-world units
   let _pathTrans = null; // rig-space ride paths for the mech dragon
   let _pathLoop = null;
@@ -199,7 +174,9 @@ export function createDragon3d({ timing }) {
     // mech rig ride paths (same two windows as the composite above)
     _mechLen = _bodyArc * D3_MECH_SCALE;
     _k = rig.pitch / _mechLen;
-    _pathTrans = rigPath(
+    const host = { scale: 1 / _k };
+    placeInMain = createPlacer({ ...host, color: siteColor });
+    _pathTrans = rideFromCurve(
       (arc) => {
         if (arc < 0) {
           // tail behind the ridden window: extrapolate straight back
@@ -217,12 +194,12 @@ export function createDragon3d({ timing }) {
         return loop3.pos(u);
       },
       transArc + _connLen + loop3.total,
-      _k,
+      host,
     );
-    _pathLoop = rigPath(
+    _pathLoop = rideFromCurve(
       (arc) => loop3.pos(((arc % loop3.total) + loop3.total) % loop3.total),
       loop3.total,
-      _k,
+      host,
     );
     _asmRefAt = null; // paths changed -> re-freeze
   }
@@ -286,9 +263,9 @@ export function createDragon3d({ timing }) {
     // swim stroke phase rides the same clock as the flight (strokes per lap)
     const model = rig.model(
       { offset: sHead / path.total, swim: headArc / loopLen },
+      {},
       path,
     );
-    const ik = 1 / _k;
     // assembly intro: the rig's 4-phase build (rig space) spans the crossfade
     // window; past it, items pass through untouched. Groups assemble in WORLD
     // space anchored on the pose where the body was when they started
@@ -299,45 +276,20 @@ export function createDragon3d({ timing }) {
       (t - timing.d3Start) / Math.max(1e-6, timing.d3End - timing.d3Start);
     let src = model.items;
     if (u < 1) {
-      if (!_asmRefAt) {
-        const cache = new Map(); // uStart values are per-group consts
-        _asmRefAt = (uu) => {
-          const key = Math.round(uu * 1e6);
-          if (!cache.has(key)) {
-            const ts = timing.d3Start + uu * (timing.d3End - timing.d3Start);
-            const arc = headArcAt(ts);
-            const r = rideAt(arc);
-            cache.set(
-              key,
-              rig.model(
-                { offset: r.s / r.path.total, swim: arc / loopLen },
-                r.path,
-              ).items,
-            );
-          }
-          return cache.get(key);
-        };
-      }
+      _asmRefAt ??= refPoseCache((uu) => {
+        const arc = headArcAt(
+          timing.d3Start + uu * (timing.d3End - timing.d3Start),
+        );
+        const r = rideAt(arc);
+        return rig.model(
+          { offset: r.s / r.path.total, swim: arc / loopLen },
+          {},
+          r.path,
+        ).items;
+      });
       src = assembleModel(model.items, u, _asmRefAt);
     }
-    d.items = src.map((it) => ({
-      key: it.key,
-      // rig -> main: rows permute to (x, -z, y), scaled back by 1/k
-      m: [
-        it.m[0] * ik,
-        it.m[1] * ik,
-        it.m[2] * ik,
-        -it.m[6] * ik,
-        -it.m[7] * ik,
-        -it.m[8] * ik,
-        it.m[3] * ik,
-        it.m[4] * ik,
-        it.m[5] * ik,
-      ],
-      t: [it.t[0] * ik, -it.t[2] * ik, it.t[1] * ik],
-      color: siteColor(it.color),
-      a: it.a ?? 1,
-    }));
+    d.items = placeInMain(src);
     d.meshes = model.meshes;
   }
 

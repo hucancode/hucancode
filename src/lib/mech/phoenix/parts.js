@@ -6,20 +6,8 @@
 // parts hang along -Y from it; the head and tail hub grow along ±Z. A wing bone's
 // plane is its Y-Z plane (span along -Y, leading edge +Z), so its X is the wing
 // normal — the axis every feather quill pin runs along.
-import {
-  box,
-  cylinder,
-  coneCut,
-  sphere,
-  halfCylinder,
-  gear,
-  rotX,
-  rotY,
-  rotZ,
-  translate,
-} from "../primitives.js";
-import { HPI } from "../joints.js";
-import { createKit } from "../kit.js";
+import { HPI, ballDims } from "../joints.js";
+import { createPartKit, moveRows, turnRows } from "../kit.js";
 
 const DEG = Math.PI / 180;
 
@@ -46,7 +34,7 @@ export const PHOENIX_PARAMS = {
 };
 
 export const PHOENIX_JOINTS = {
-  // the belly holds the socket, the chest brings the stud and rocks on it
+  // the chest holds the socket, the belly brings the stud and rocks on it
   waist: {
     kind: "ball",
     p: {
@@ -156,17 +144,18 @@ export const PHOENIX_JOINTS = {
     },
   },
   ankle: {
-    kind: "hinge",
+    kind: "hingeTwist",
     p: {
-      jaw: 0.07,
-      lugT: 0.035,
-      lugL: 0.14,
-      lugD: 0.15,
-      pinR: 0.035,
-      tang: 1,
+      jaw: 0.04,
+      lugT: 0.02,
+      lugL: 0.08,
+      lugD: 0.09,
+      pinR: 0.02,
       pinOut: 0,
+      tang: 1,
+      clr: 0.005,
+      flangeT: 0.03,
       discF: 1,
-      discM: 1,
     },
   },
   // a feather root: fans on the pin, flexes on the knuckle, rolls in the ferrule
@@ -336,31 +325,44 @@ export const FOOT_TOES = [
   { yaw: 180, segs: 1, scale: 1.6, reach: 1.6 },
 ].map((t) => ({ ...t, yaw: t.yaw * DEG }));
 
-// ---- BUILDERS ---------------------------------------------------------------
+// ---- SHAPES -----------------------------------------------------------------
 
 // HULL — chest and belly are each an upper block over a keel, flush on one seam
 // plane, with a belt band round the seam and rib bands wrapping the keel. A sloped
 // box is `sloped` deep at fraction u along it, from its full end (0) to the end its
 // slope drops (1).
 const sloped = ({ s, k }, H, u) => H * (1 - s * (u - k * u * (1 - u)));
-// rotX turns a box's slope under and to the rear, rotY just to the rear
-const keelBlock = (w, H, len, slope) =>
-  rotX(box(w, H, len, slope.s, slope.k), Math.PI);
-const deckBlock = (w, H, len, slope) =>
-  rotY(box(w, H, len, slope.s, slope.k), Math.PI);
+// a box turned so its slope drops under and to the rear (keel), or just to the rear
+// (deck)
+const keelBlock = (w, H, len, slope, at) => ({
+  prim: "box",
+  args: [w, H, len, slope.s, slope.k],
+  rot: [["x", Math.PI]],
+  at,
+});
+const deckBlock = (w, H, len, slope, at) => ({
+  prim: "box",
+  args: [w, H, len, slope.s, slope.k],
+  rot: [["y", Math.PI]],
+  at,
+});
 
-function hullBands(add, { w, keelW, len, zMid, ribs, keelDepth }) {
-  add(translate(box(w + 0.05, 0.08, len * 0.94), 0, 0, zMid)); // seam belt
-  for (const z of ribs) {
+const hullBands = ({ w, keelW, len, zMid, ribs, keelDepth }) => [
+  { prim: "box", args: [w + 0.05, 0.08, len * 0.94], at: [0, 0, zMid] }, // seam belt
+  ...ribs.map((z) => {
     const d = keelDepth(z);
-    add(translate(box(keelW + 0.05, d + 0.02, 0.07), 0, -d / 2, z));
-  }
-}
+    return {
+      prim: "box",
+      args: [keelW + 0.05, d + 0.02, 0.07],
+      at: [0, -d / 2, z],
+    };
+  }),
+];
 
-// CHEST — bolts on the waist stud at its rear face (its origin) and grows +Z: a
+// CHEST — the root: it carries the waist socket at its rear face (its origin) and grows +Z: a
 // flat-backed upper block carrying the shoulder discs, a shallow keel deepest at
-// the breast, and a front armour plate with a low breast boss and the core.
-const CORE_Z = 0.12; // how far the breast boss and core stand proud of the plate
+// the breast, and a front armour plate with a low breast boss.
+const CORE_Z = 0.12; // how far the breast boss stands proud of the plate
 const chestLayout = (p) => {
   const upH = p.h * 0.45,
     keelH = p.h * 0.46,
@@ -373,55 +375,35 @@ const chestLayout = (p) => {
     keelDepth: (z) => sloped(KEEL, keelH, 1 - z / p.len),
   };
 };
-function chest(add, p) {
-  const C = chestLayout(p);
-  add(translate(box(p.w, C.upH, p.len), 0, C.upH / 2, p.len / 2));
-  add(
-    translate(
-      keelBlock(C.keelW, C.keelH, p.len, C.KEEL),
-      0,
-      -C.keelH / 2,
-      p.len / 2,
-    ),
-  );
-  hullBands(add, {
-    w: p.w,
-    keelW: C.keelW,
-    len: p.len,
-    zMid: p.len / 2,
-    ribs: [0.3, 0.62].map((u) => u * p.len),
-    keelDepth: C.keelDepth,
-  });
+const chestShapes = (p, C) => {
   const front = p.len,
     y = p.h * 0.05,
     top = C.upH * 0.9,
     bottom = C.keelH * 0.8;
-  add(
-    translate(
-      box(p.w * 0.84, top + bottom, 0.05),
-      0,
-      (top - bottom) / 2,
-      front + 0.025,
-    ),
-  ); // armour plate
-  add(translate(rotX(gear(p.w * 0.38, 0.04, 16), HPI), 0, y, front + 0.05)); // breast ring
-  add(
-    translate(
-      rotX(coneCut(p.w * 0.3, p.w * 0.22, CORE_Z - 0.06, 20), HPI),
-      0,
-      y,
-      front + 0.05,
-    ),
-  ); // breast boss
-  add(
-    translate(
-      rotX(gear(p.w * 0.2, 0.05, 10), HPI),
-      0,
-      y,
-      front + CORE_Z - 0.01,
-    ),
-  ); // core
-}
+  return [
+    { prim: "box", args: [p.w, C.upH, p.len], at: [0, C.upH / 2, p.len / 2] },
+    keelBlock(C.keelW, C.keelH, p.len, C.KEEL, [0, -C.keelH / 2, p.len / 2]),
+    hullBands({
+      w: p.w,
+      keelW: C.keelW,
+      len: p.len,
+      zMid: p.len / 2,
+      ribs: [0.3, 0.62].map((u) => u * p.len),
+      keelDepth: C.keelDepth,
+    }),
+    {
+      prim: "box", // armour plate
+      args: [p.w * 0.84, top + bottom, 0.05],
+      at: [0, (top - bottom) / 2, front + 0.025],
+    },
+    {
+      prim: "coneCut", // breast boss
+      args: [p.w * 0.3, p.w * 0.22, CORE_Z - 0.06, 20],
+      rot: [["x", HPI]],
+      at: [0, y, front + 0.05],
+    },
+  ];
+};
 
 // BELLY — the rig ROOT. Its front face (its origin) offers the waist socket and it
 // grows -Z: an upper block sloping down to the tail, a keel rising to meet it,
@@ -441,166 +423,175 @@ const bellyLayout = (p) => {
     keelDepth: (z) => sloped(KEEL, keelH, -z / p.len),
   };
 };
-function belly(add, p) {
-  const B = bellyLayout(p);
-  add(translate(deckBlock(p.w, B.upH, p.len, B.UP), 0, B.upH / 2, -p.len / 2));
-  add(
-    translate(
-      keelBlock(B.keelW, B.keelH, p.len, B.KEEL),
-      0,
-      -B.keelH / 2,
-      -p.len / 2,
-    ),
-  );
-  hullBands(add, {
+const bellyShapes = (p, B) => [
+  deckBlock(p.w, B.upH, p.len, B.UP, [0, B.upH / 2, -p.len / 2]),
+  keelBlock(B.keelW, B.keelH, p.len, B.KEEL, [0, -B.keelH / 2, -p.len / 2]),
+  hullBands({
     w: p.w,
     keelW: B.keelW,
     len: p.len,
     zMid: -p.len / 2,
     ribs: [-0.14, -0.8].map((u) => u * p.len),
     keelDepth: B.keelDepth,
-  });
-  add(
-    translate(
-      rotX(coneCut(p.w * 0.36, p.w * 0.26, 0.16, 18), -HPI),
-      0,
-      p.h * 0.1,
-      -p.len,
-    ),
-  ); // tail boss
-}
+  }),
+  {
+    prim: "coneCut", // tail boss
+    args: [p.w * 0.36, p.w * 0.26, 0.16, 18],
+    rot: [["x", -HPI]],
+    at: [0, p.h * 0.1, -p.len],
+  },
+];
 
 // PHOENIX HEAD — grows +Z out of the neck stud. A skull box whose brow slopes into
-// the beak, rounded off at the back, cheek plates tapering to the beak, ringed lens
+// the beak, rounded off at the back, cheek plates tapering to the beak, lens
 // eyes under brow plates sunk into the skull's edge, and a flame crest: a fan of
 // blades raked back off a ridge along the crown, with a pair flaring sideways.
-function head(add, p) {
+const headLayout = (p) => {
   const W = p.headW,
     H = W * 0.85,
     z0 = 0.12,
     zc = z0 + p.headL / 2,
-    yc = 0.06,
-    beakZ = z0 + p.headL + p.beakL / 2;
-  add(rotX(cylinder(0.12, 0.12, 16), HPI)); // collar
-  add(translate(rotX(gear(0.15, 0.05, 12), HPI), 0, 0, 0.03)); // collar ring
-  add(translate(box(W, H, p.headL, 0.35, 0.5), 0, yc, zc)); // skull
-  add(
-    translate(
-      rotY(halfCylinder(W / 2, H * 0.9, 16), Math.PI),
-      0,
-      yc - H / 2,
-      z0,
-    ),
-  ); // rounded back
-  add(translate(box(p.headW * 0.42, 0.16, p.beakL, 0.8, 0.3), 0, 0.02, beakZ)); // upper beak
-  add(
-    translate(
-      rotZ(box(p.headW * 0.34, 0.08, p.beakL * 0.7, 0.7, 0), Math.PI),
-      0,
-      -0.1,
-      beakZ - p.beakL * 0.15,
-    ),
-  ); // lower beak
-  const eye = { y: yc + H * 0.14, z: zc + p.headL * 0.16 };
-  // the skull's top over the eye, read off its sloped brow
-  const browTop =
-    yc +
-    H / 2 -
-    sloped({ s: 0.35, k: 0.5 }, H, 0) +
-    sloped({ s: 0.35, k: 0.5 }, H, 0.66);
-  for (const s of [1, -1]) {
-    const x = (s * W) / 2;
-    const out = (g, dx) =>
-      add(translate(rotZ(g, -s * HPI), x + s * dx, eye.y, eye.z)); // a disc facing out the side
-    add(
-      translate(
-        box(0.06, H * 0.45, p.headL * 0.75, 0.55, 0),
-        x + s * 0.02,
-        yc - H * 0.24,
-        zc + p.headL * 0.1,
+    yc = 0.06;
+  const SKULL_BROW = { s: 0.35, k: 0.5 };
+  return {
+    W,
+    H,
+    z0,
+    zc,
+    yc,
+    beakZ: z0 + p.headL + p.beakL / 2,
+    eye: { y: yc + H * 0.14, z: zc + p.headL * 0.16 },
+    // the skull's top over the eye, read off its sloped brow
+    browTop:
+      yc + H / 2 - sloped(SKULL_BROW, H, 0) + sloped(SKULL_BROW, H, 0.66),
+    crownY: yc + H / 2,
+  };
+};
+const CREST = [
+  [20, 0.55],
+  [36, 0.85],
+  [52, 1],
+  [68, 0.85],
+  [84, 0.6],
+];
+const headShapes = (p, L) => {
+  const { W, H, z0, zc, yc, beakZ, eye, browTop, crownY } = L;
+  // a crest blade rooted on the crown, raked back and tilted off the vertical
+  const blade = (len, rake, tilt, x, z, t) => ({
+    prim: "box",
+    args: [t, len, 0.13, 0.75, 0.4],
+    from: [0, len / 2, 0],
+    rot: [
+      ["z", tilt],
+      ["x", -rake],
+    ],
+    at: [x, crownY, z],
+  });
+  return [
+    {
+      prim: "cylinder", // collar
+      args: [0.12, 0.12, 16],
+      rot: [["x", HPI]],
+    },
+    {
+      prim: "box", // skull
+      args: [W, H, p.headL, 0.35, 0.5],
+      at: [0, yc, zc],
+    },
+    {
+      prim: "halfCylinder", // rounded back
+      args: [W / 2, H * 0.9, 16],
+      rot: [["y", Math.PI]],
+      at: [0, yc - H / 2, z0],
+    },
+    {
+      prim: "box", // upper beak
+      args: [p.headW * 0.42, 0.16, p.beakL, 0.8, 0.3],
+      at: [0, 0.02, beakZ],
+    },
+    {
+      prim: "box", // lower beak
+      args: [p.headW * 0.34, 0.08, p.beakL * 0.7, 0.7, 0],
+      rot: [["z", Math.PI]],
+      at: [0, -0.1, beakZ - p.beakL * 0.15],
+    },
+    ...[1, -1].map((s) => {
+      const x = (s * W) / 2;
+      // a disc facing out the side
+      const out = (prim, args, dx) => ({
+        prim,
+        args,
+        rot: [["z", -s * HPI]],
+        at: [x + s * dx, eye.y, eye.z],
+      });
+      return [
+        {
+          prim: "box", // cheek plate
+          args: [0.06, H * 0.45, p.headL * 0.75, 0.55, 0],
+          at: [x + s * 0.02, yc - H * 0.24, zc + p.headL * 0.1],
+        },
+        {
+          prim: "sphere", // lens
+          args: [0.06, 14, 8],
+          at: [x + s * 0.01, eye.y, eye.z],
+        },
+        out("cylinder", [0.024, 0.02, 10], 0.06), // pupil
+        {
+          prim: "box", // brow plate, half sunk in the skull
+          args: [0.08, 0.06, 0.28, 0.4, 0],
+          rot: [["x", 0.28]],
+          at: [x, browTop - 0.02, eye.z],
+        },
+      ];
+    }),
+    {
+      prim: "box", // crest ridge
+      args: [0.07, 0.05, p.headL * 0.8],
+      at: [0, crownY - 0.01, zc - p.headL * 0.1],
+    },
+    ...CREST.map(([rake, k], i) =>
+      blade(
+        p.crestL * k,
+        rake * DEG,
+        0,
+        0,
+        zc + p.headL * (0.2 - i * 0.14),
+        0.03 + i * 0.006,
       ),
-    ); // cheek plate
-    out(gear(0.085, 0.03, 0, 0), 0); // ring
-    add(translate(sphere(0.06, 14, 8), x + s * 0.01, eye.y, eye.z)); // lens
-    out(cylinder(0.024, 0.02, 10), 0.06); // pupil
-    add(
-      translate(
-        rotX(box(0.08, 0.06, 0.28, 0.4, 0), 0.28),
-        x,
-        browTop - 0.02,
-        eye.z,
-      ),
-    ); // brow plate, half sunk in the skull
-  }
-  const crownY = yc + H / 2;
-  add(
-    translate(
-      box(0.07, 0.05, p.headL * 0.8),
-      0,
-      crownY - 0.01,
-      zc - p.headL * 0.1,
     ),
-  ); // crest ridge
-  const blade = (len, rake, tilt, x, z, t) =>
-    add(
-      translate(
-        rotX(
-          rotZ(translate(box(t, len, 0.13, 0.75, 0.4), 0, len / 2, 0), tilt),
-          -rake,
-        ),
-        x,
-        crownY,
-        z,
+    ...[1, -1].map((s) =>
+      blade(
+        p.crestL * 0.65,
+        50 * DEG,
+        -s * 22 * DEG,
+        s * 0.05,
+        zc - p.headL * 0.05,
+        0.03,
       ),
-    );
-  [
-    [20, 0.55],
-    [36, 0.85],
-    [52, 1],
-    [68, 0.85],
-    [84, 0.6],
-  ].forEach(([rake, k], i) =>
-    blade(
-      p.crestL * k,
-      rake * DEG,
-      0,
-      0,
-      zc + p.headL * (0.2 - i * 0.14),
-      0.03 + i * 0.006,
     ),
-  );
-  for (const s of [1, -1])
-    blade(
-      p.crestL * 0.65,
-      50 * DEG,
-      -s * 22 * DEG,
-      s * 0.05,
-      zc - p.headL * 0.05,
-      0.03,
-    );
-}
+  ];
+};
 
 // WING BONE — a beam along -Y with a tapered leading-edge spar
-function wingBone(add, len, w) {
-  add(translate(box(w * 0.55, len, w), 0, -len / 2, -w * 0.1));
-  add(
-    translate(
-      rotX(coneCut(w * 0.32, w * 0.2, len, 14), Math.PI),
-      0,
-      0,
-      w * 0.45,
-    ),
-  );
-}
-const upperWing = (add, p) => wingBone(add, p.len, p.w);
-const foreWing = (add, p) => wingBone(add, p.len, p.w);
+const wingBone = ({ len, w }) => [
+  { prim: "box", args: [w * 0.55, len, w], at: [0, -len / 2, -w * 0.1] },
+  {
+    prim: "coneCut",
+    args: [w * 0.32, w * 0.2, len, 14],
+    rot: [["x", Math.PI]],
+    at: [0, 0, w * 0.45],
+  },
+];
 // HAND — a flat manus plate the primaries ride on
-function hand(add, p) {
-  add(translate(box(0.1, p.len, p.w, 0.5, 0.4), 0, -p.len / 2, 0));
-  add(
-    translate(rotX(cylinder(0.05, p.len * 0.9, 12), Math.PI), 0, 0, p.w * 0.45),
-  );
-}
+const handShapes = (p) => [
+  { prim: "box", args: [0.1, p.len, p.w, 0.5, 0.4], at: [0, -p.len / 2, 0] },
+  {
+    prim: "cylinder",
+    args: [0.05, p.len * 0.9, 12],
+    rot: [["x", Math.PI]],
+    at: [0, 0, p.w * 0.45],
+  },
+];
 
 // FEATHER — a sword-shaped vane hanging -Y off its quill pin (its origin), the wing
 // normal along X: a bare quill, then a blade widening toward the tip, then a point.
@@ -610,21 +601,22 @@ const VANE_T = 0.03;
 const FEATHER_SHAPE = { quill: 0.1, widest: 0.74, rootW: 0.28 }; // fractions of length / width
 // one vane section from y0 down to y1 (y0 > y1), wa wide at y0 and wb at y1: a
 // widening section slopes its halves toward the root, a narrowing one toward the tip
-function vaneSection(add, y0, y1, wa, wb) {
+const vaneSection = (y0, y1, wa, wb) => {
   const L = y0 - y1,
     wMax = Math.max(wa, wb),
     slope = 1 - Math.min(wa, wb) / wMax,
     widening = +(wb > wa);
-  for (const side of [1, -1]) {
-    const g = rotZ(
-      rotX(box(VANE_T, wMax / 2, L, slope, 0.2), HPI),
-      widening * Math.PI,
-    );
-    add(
-      translate(rotY(g, (1 - side) * HPI), 0, (y0 + y1) / 2, (side * wMax) / 4),
-    );
-  }
-}
+  return [1, -1].map((side) => ({
+    prim: "box",
+    args: [VANE_T, wMax / 2, L, slope, 0.2],
+    rot: [
+      ["x", HPI],
+      ["z", widening * Math.PI],
+      ["y", (1 - side) * HPI],
+    ],
+    at: [0, (y0 + y1) / 2, (side * wMax) / 4],
+  }));
+};
 // the vane's width (fraction of w) is piecewise linear through these knots
 const VANE_KNOTS = [FEATHER_SHAPE.quill, FEATHER_SHAPE.widest, 1];
 const VANE_WIDTHS = [FEATHER_SHAPE.rootW, 1, 0];
@@ -637,58 +629,65 @@ const vaneWidth = (u) => {
   return VANE_WIDTHS[i - 1] + (VANE_WIDTHS[i] - VANE_WIDTHS[i - 1]) * t;
 };
 // the vane between fractions a and b of its length
-function vaneSpan(add, len, w, a, b) {
+const vaneSpan = (len, w, a, b) => {
   const us = [a, ...VANE_KNOTS.filter((u) => u > a && u < b), b];
   const width = (u) => Math.max(0.001, w * vaneWidth(u));
-  us.slice(1).forEach((u, i) =>
-    vaneSection(add, -us[i] * len, -u * len, width(us[i]), width(u)),
-  );
-}
-const quill = (add, len, w) => {
-  const q = len * FEATHER_SHAPE.quill;
-  add(translate(box(VANE_T * 1.4, q + 0.02, w * 0.16), 0, -q / 2, 0));
+  return us
+    .slice(1)
+    .map((u, i) => vaneSection(-us[i] * len, -u * len, width(us[i]), width(u)));
 };
-function vane(add, len, w) {
+const quill = (len, w) => {
   const q = len * FEATHER_SHAPE.quill;
-  quill(add, len, w);
-  vaneSpan(add, len, w, FEATHER_SHAPE.quill, 1);
-  add(translate(cylinder(0.018, len - q * 0.5, 8), 0, -len, 0)); // rachis
-}
-const feather = (add, p) => vane(add, p.len, p.w);
+  return {
+    prim: "box",
+    args: [VANE_T * 1.4, q + 0.02, w * 0.16],
+    at: [0, -q / 2, 0],
+  };
+};
+const rachis = (r, h, y) => ({
+  prim: "cylinder",
+  args: [r, h, 8],
+  at: [0, y, 0],
+});
+const vane = ({ len, w }) => {
+  const q = len * FEATHER_SHAPE.quill;
+  return [
+    quill(len, w),
+    vaneSpan(len, w, FEATHER_SHAPE.quill, 1),
+    rachis(0.018, len - q * 0.5, -len),
+  ];
+};
 // COVERT — a plain rectangular blade on its rachis, for the layer over the roots
-function covert(add, p) {
-  add(translate(box(VANE_T, p.len, p.w), 0, -p.len / 2 - 0.02, 0));
-  add(translate(cylinder(0.016, p.len, 8), 0, -p.len - 0.02, 0));
-}
+const covertShapes = (p) => [
+  { prim: "box", args: [VANE_T, p.len, p.w], at: [0, -p.len / 2 - 0.02, 0] },
+  rachis(0.016, p.len, -p.len - 0.02),
+];
 // PLUME — an under-tail feather: the same vane on a knuckle ring that turns on the
 // fan bolt (the bolt runs along X, through the ring), cut into PLUME_SEGMENTS
 // pieces. Piece k hangs from its own hinge pin at its origin.
-function plumePiece(add, { len, w }, k) {
+const plumePiece = ({ len, w }, k) => {
   const n = PLUME_SEGMENTS;
   const [a, b] = [k / n, (k + 1) / n];
   const gap = PLUME_GAP / len;
   const lo = a + gap * +(k > 0);
   const hi = b - gap * +(k < n - 1);
-  const shift = (g) => add(translate(g, 0, a * len, 0));
-  vaneSpan(shift, len, w, lo, hi);
-  shift(translate(cylinder(0.018, (hi - lo) * len, 8), 0, -hi * len, 0)); // rachis
-}
-function plume(add, p) {
-  add(
-    translate(
-      rotZ(cylinder(FAN_KNUCKLE.r, FAN_KNUCKLE.t, 16), -HPI),
-      -FAN_KNUCKLE.t / 2,
-      0,
-      0,
-    ),
+  return moveRows(
+    [vaneSpan(len, w, lo, hi), rachis(0.018, (hi - lo) * len, -hi * len)],
+    [0, a * len, 0],
   );
-  const hang = (g) => add(translate(g, 0, -PLUME_DROP, 0));
-  quill(hang, p.len, p.w);
-  plumePiece(hang, p, 0);
-}
+};
+const plumeShapes = (p) => [
+  {
+    prim: "cylinder",
+    args: [FAN_KNUCKLE.r, FAN_KNUCKLE.t, 16],
+    rot: [["z", -HPI]],
+    at: [-FAN_KNUCKLE.t / 2, 0, 0],
+  },
+  moveRows([quill(p.len, p.w), plumePiece(p, 0)], [0, -PLUME_DROP, 0]),
+];
 // PLUME LINK — an outer piece of a plume, turned so its hinge pin (X) runs across
 // the vane
-const plumeLink = (add, p) => plumePiece((g) => add(rotY(g, HPI)), p, p.k);
+const plumeLinkShapes = (p) => turnRows(plumePiece(p, p.k), "y", HPI);
 
 // TAIL HUB — the block behind the tail ball. Its rear carries the fan housing and,
 // off that, a clevis: two plates with the plume stack between them and one upright
@@ -702,36 +701,48 @@ const hubLayout = (p) => {
     deckY: stack / 2 + 0.07,
   };
 };
-function tailHub(add, p) {
-  const H = hubLayout(p);
-  add(translate(box(p.w, 0.16, p.len, 0.3, 0), 0, 0, -p.len / 2));
-  add(translate(box(0.26, H.stack + 0.1, 0.12), 0, 0, -p.len + 0.04)); // fan housing
-  for (const s of [1, -1])
-    add(translate(box(0.24, 0.035, 0.26), 0, s * H.plateY, H.boltZ + 0.04)); // clevis plates
-  add(
-    translate(
-      cylinder(0.032, H.stack + 0.12, 14),
-      0,
-      -H.stack / 2 - 0.06,
-      H.boltZ,
-    ),
-  ); // bolt
-  add(translate(box(p.w * 0.6, 0.05, p.len * 0.9), 0, H.deckY, -p.len * 0.55)); // deck plate
-}
+const tailHubShapes = (p, H) => [
+  { prim: "box", args: [p.w, 0.16, p.len, 0.3, 0], at: [0, 0, -p.len / 2] },
+  {
+    prim: "box", // fan housing
+    args: [0.26, H.stack + 0.1, 0.12],
+    at: [0, 0, -p.len + 0.04],
+  },
+  ...[1, -1].map((s) => ({
+    prim: "box", // clevis plates
+    args: [0.24, 0.035, 0.26],
+    at: [0, s * H.plateY, H.boltZ + 0.04],
+  })),
+  {
+    prim: "cylinder", // bolt
+    args: [0.032, H.stack + 0.12, 14],
+    at: [0, -H.stack / 2 - 0.06, H.boltZ],
+  },
+  {
+    prim: "box", // deck plate
+    args: [p.w * 0.6, 0.05, p.len * 0.9],
+    at: [0, H.deckY, -p.len * 0.55],
+  },
+];
 
 // RIBBON ROOT — the stub riding a streamer's hub ball, carrying the ribbon's first
 // pin at its rear end
-function ribbonRoot(add, p) {
-  add(translate(rotX(cylinder(0.035, p.len, 14), -HPI), 0, 0, -0.02));
-  add(translate(box(0.07, 0.05, 0.05), 0, 0, -p.len));
-}
+const ribbonRootShapes = (p) => [
+  {
+    prim: "cylinder",
+    args: [0.035, p.len, 14],
+    rot: [["x", -HPI]],
+    at: [0, 0, -0.02],
+  },
+  { prim: "box", args: [0.07, 0.05, 0.05], at: [0, 0, -p.len] },
+];
 
 // STREAMER — one link of a trailing ribbon, lying flat (thin along Z) so its
 // lateral pin pitches it up and down
-function streamer(add, p) {
-  add(translate(box(p.w, p.len, 0.03), 0, -p.len / 2 - 0.02, 0));
-  add(translate(cylinder(0.02, p.len, 8), 0, -p.len - 0.02, 0));
-}
+const streamerShapes = (p) => [
+  { prim: "box", args: [p.w, p.len, 0.03], at: [0, -p.len / 2 - 0.02, 0] },
+  { prim: "cylinder", args: [0.02, p.len, 8], at: [0, -p.len - 0.02, 0] },
+];
 
 // OCELLUS — the peacock eye closing a streamer: a stem off its pin, then nested
 // discs (rim, ring, heart, pupil), each smaller, sitting nearer the root, and
@@ -743,61 +754,64 @@ const OCELLUS_RINGS = [
   { r: 0.48, lift: 0.16, t: 0.06 },
   { r: 0.22, lift: 0.22, t: 0.075 },
 ];
-function ocellus(add, p) {
-  add(translate(box(0.05, OCELLUS_STEM + 0.02, 0.03), 0, -OCELLUS_STEM / 2, 0));
-  const y = -OCELLUS_STEM - p.r;
-  for (const { r, lift, t } of OCELLUS_RINGS)
-    add(
-      translate(rotX(cylinder(p.r * r, t, 32), HPI), 0, y + lift * p.r, -t / 2),
-    );
-}
+const ocellusShapes = (p) => [
+  {
+    prim: "box",
+    args: [0.05, OCELLUS_STEM + 0.02, 0.03],
+    at: [0, -OCELLUS_STEM / 2, 0],
+  },
+  ...OCELLUS_RINGS.map(({ r, lift, t }) => ({
+    prim: "cylinder",
+    args: [p.r * r, t, 32],
+    rot: [["x", HPI]],
+    at: [0, -OCELLUS_STEM - p.r + lift * p.r, -t / 2],
+  })),
+];
 
-function thigh(add, p) {
-  add(
-    translate(
-      box(p.w, p.len + 0.06, p.w * 1.1),
-      0,
-      -(p.len + 0.06) / 2 + 0.04,
-      0,
-    ),
-  );
-}
+const thighShapes = (p) => [
+  {
+    prim: "box",
+    args: [p.w, p.len + 0.06, p.w * 1.1],
+    at: [0, -(p.len + 0.06) / 2 + 0.04, 0],
+  },
+];
 // SHIN — a barrel with a hydraulic tendon running down its front to the ankle
-function shin(add, p) {
-  add(translate(cylinder(p.w / 2, p.len, 14), 0, -p.len, 0));
-  add(translate(cylinder(p.w * 0.6, 0.05, 14), 0, -0.12, 0)); // collar
-  add(translate(cylinder(0.022, p.len * 0.85, 8), 0, -p.len * 0.9, p.w * 0.65)); // tendon rod
-  add(
-    translate(cylinder(0.035, p.len * 0.35, 10), 0, -p.len * 0.4, p.w * 0.65),
-  ); // tendon cylinder
-}
+const shinShapes = (p) => [
+  { prim: "cylinder", args: [p.w / 2, p.len, 14], at: [0, -p.len, 0] },
+  { prim: "cylinder", args: [p.w * 0.6, 0.05, 14], at: [0, -0.12, 0] }, // collar
+  {
+    prim: "cylinder", // tendon rod
+    args: [0.022, p.len * 0.85, 8],
+    at: [0, -p.len * 0.9, p.w * 0.65],
+  },
+  {
+    prim: "cylinder", // tendon cylinder
+    args: [0.035, p.len * 0.35, 10],
+    at: [0, -p.len * 0.4, p.w * 0.65],
+  },
+];
 // FOOT — the hub the toes splay from: a block with a knuckle ring round it
-function foot(add, p) {
-  add(translate(box(p.w, p.h, p.d), 0, -p.h / 2, 0));
-  add(translate(cylinder(p.w * 0.62, 0.04, 16), 0, -p.h * 0.75, 0));
-}
+const footShapes = (p) => [
+  { prim: "box", args: [p.w, p.h, p.d], at: [0, -p.h / 2, 0] },
+  { prim: "cylinder", args: [p.w * 0.62, 0.04, 16], at: [0, -p.h * 0.75, 0] },
+];
 // TOE — one phalanx hanging off its knuckle pin
-function toe(add, p) {
-  add(
-    translate(
-      box(p.w, p.len + 0.03, p.w * 1.2),
-      0,
-      -(p.len + 0.03) / 2 + 0.01,
-      0,
-    ),
-  );
-}
+const toeShapes = (p) => [
+  {
+    prim: "box",
+    args: [p.w, p.len + 0.03, p.w * 1.2],
+    at: [0, -(p.len + 0.03) / 2 + 0.01, 0],
+  },
+];
 // CLAW — a hooked talon: its top runs convex down to the point
-function claw(add, p) {
-  add(
-    translate(
-      rotX(box(p.w, p.w * 1.8, p.len, 0.85, 0.6), HPI),
-      0,
-      -p.len / 2 - 0.01,
-      0,
-    ),
-  );
-}
+const clawShapes = (p) => [
+  {
+    prim: "box",
+    args: [p.w, p.w * 1.8, p.len, 0.85, 0.6],
+    rot: [["x", HPI]],
+    at: [0, -p.len / 2 - 0.01, 0],
+  },
+];
 
 // ---- SLOTS ------------------------------------------------------------------
 // A quill slot puts the pin's AXIS on the bone's trailing edge, its normal along
@@ -831,18 +845,49 @@ const axisMount = (f = [1, 0, 0]) => ({
   f,
   anchor: "axis",
 });
+const endDown = (len, joint) => ({
+  pos: [0, -len, 0],
+  n: [0, -1, 0],
+  f: [1, 0, 0],
+  joint,
+});
+const streamerPin = (pos, n) => ({
+  pos,
+  n,
+  f: [1, 0, 0],
+  anchor: "axis",
+  joint: J.quill,
+});
 
-function phoenixSlots(name, p) {
-  switch (name) {
-    case "chest": {
-      const C = chestLayout(p);
+// a toe pin runs across its toe, square to the way it points, so a positive curl
+// always turns the toe down — the back toe's pin comes out reversed
+const toeSlot = (p, { yaw }) => {
+  const c = Math.cos(TOE_PITCH);
+  return {
+    pos: [Math.sin(yaw) * p.w * 0.4, -p.h * 0.55, Math.cos(yaw) * p.d * 0.4],
+    n: [Math.sin(yaw) * c, -Math.sin(TOE_PITCH), Math.cos(yaw) * c],
+    f: [Math.cos(yaw), 0, -Math.sin(yaw)],
+    anchor: "axis",
+    joint: J.claw,
+  };
+};
+
+export const PHOENIX_KIT = createPartKit({
+  chest: {
+    params: PHOENIX_PARAMS.chest,
+    layout: chestLayout,
+    shapes: chestShapes,
+    slots: (p, C) => {
+      const neck = [0, p.h * 0.05, p.len + CORE_Z + 0.04];
+      const ball = ballDims(J.neck.p);
       return {
-        mount: { pos: [0, 0, 0], n: [0, 0, -1], f: [1, 0, 0] },
-        neck: {
-          pos: [0, p.h * 0.05, p.len + CORE_Z + 0.04],
+        waist: { pos: [0, 0, 0], n: [0, 0, -1], f: [1, 0, 0], joint: J.waist },
+        neck: { pos: neck, n: [0, 0, 1], f: [1, 0, 0], joint: J.neck },
+        // the figure turns and travels about the neck ball's centre
+        pivot: {
+          pos: [neck[0], neck[1], neck[2] + ball.drop + ball.flangeT],
           n: [0, 0, 1],
           f: [1, 0, 0],
-          joint: J.neck,
         },
         // the disc lies on the deck; the pin's L turns the wing out sideways. The
         // right slot reverses the pin (a joint seats by rotation, never reflection)
@@ -859,207 +904,184 @@ function phoenixSlots(name, p) {
           joint: J.shoulder,
         },
       };
-    }
-    case "belly": {
-      const hipX = bellyLayout(p).keelW / 2;
-      return {
-        waist: { pos: [0, 0, 0], n: [0, 0, 1], f: [1, 0, 0], joint: J.waist },
-        tail: {
-          pos: [0, p.h * 0.1, -p.len - 0.16],
-          n: [0, 0, -1],
-          f: [1, 0, 0],
-          joint: J.tail,
-        },
-        hipL: {
-          pos: [-hipX, -p.h * 0.2, -p.len * 0.42],
-          n: [-1, 0, 0],
-          f: [0, 0, 1],
-          joint: J.hip,
-        },
-        hipR: {
-          pos: [hipX, -p.h * 0.2, -p.len * 0.42],
-          n: [1, 0, 0],
-          f: [0, 0, -1],
-          joint: J.hip,
-        },
-      };
-    }
-    case "head":
-      return { mount: { pos: [0, 0, 0], n: [0, 0, -1], f: [1, 0, 0] } };
-    case "upperWing":
-      return {
-        mount: hangMount(),
-        elbow: {
-          pos: [0, -p.len, 0],
-          n: [0, -1, 0],
-          f: [1, 0, 0],
-          joint: J.elbow,
-        },
-        ...rowSlots("upperWing", p),
-      };
-    case "foreWing":
-      return {
-        mount: hangMount([1, 0, 0]),
-        wrist: {
-          pos: [0, -p.len, 0],
-          n: [0, -1, 0],
-          f: [1, 0, 0],
-          joint: J.wrist,
-        },
-        ...rowSlots("foreWing", p),
-      };
-    case "hand":
-      return { mount: hangMount([1, 0, 0]), ...rowSlots("hand", p) };
-    case "feather":
-    case "covert":
-      return { mount: axisMount() };
-    case "plume":
-      return {
-        mount: axisMount(),
-        bend: plumeBend(-PLUME_DROP - p.len / PLUME_SEGMENTS, [0, 0, 1]),
-      };
-    case "plumeLink":
-      return {
-        mount: axisMount(),
-        bend: plumeBend(-p.len / PLUME_SEGMENTS, [1, 0, 0]),
-      };
-    case "tailHub": {
-      const H = hubLayout(p);
-      return {
-        mount: { pos: [0, 0, 0], n: [0, 0, 1], f: [1, 0, 0] },
-        // the plumes, bottom to top on the one upright bolt
-        ...Object.fromEntries(
-          TAIL_FAN.map((_, i) => [
-            `plume${i}`,
-            {
-              pos: [0, -H.stack / 2 + (i + 0.5) * FAN_PITCH, H.boltZ],
-              n: [0, 0, -1],
-              f: [0, 1, 0],
-              anchor: "axis",
-              joint: J.fan,
-            },
-          ]),
-        ),
-        // streamers: a ball each on the deck's rear edge
-        ...Object.fromEntries(
-          Array.from({ length: STREAMERS }, (_, i) => [
-            `stream${i}`,
-            {
-              pos: [(i - 0.5) * 0.22, H.deckY + 0.06, -p.len],
-              n: [0, 0, -1],
-              f: [1, 0, 0],
-              joint: J.ribbon,
-            },
-          ]),
-        ),
-      };
-    }
-    case "ocellus":
-      return { mount: axisMount() };
-    case "ribbonRoot":
-      return {
-        mount: { pos: [0, 0, 0], n: [0, 0, 1], f: [1, 0, 0] },
-        // the ribbon's first pin: lateral, so the ribbon waves up and down
-        tip: {
-          pos: [0, 0, -p.len - 0.03],
-          n: [0, 0.04, -1],
-          f: [1, 0, 0],
-          anchor: "axis",
-          joint: J.quill,
-        },
-      };
-    case "streamer":
-      return {
-        mount: axisMount(),
-        tip: {
-          pos: [0, -p.len - 0.04, 0],
-          n: [0, -1, 0],
-          f: [1, 0, 0],
-          anchor: "axis",
-          joint: J.quill,
-        },
-      };
-    case "thigh":
-      return {
-        mount: hangMount(),
-        knee: {
-          pos: [0, -p.len, 0],
-          n: [0, -1, 0],
-          f: [1, 0, 0],
-          joint: J.knee,
-        },
-      };
-    case "shin":
-      return {
-        mount: hangMount([1, 0, 0]),
-        ankle: {
-          pos: [0, -p.len, 0],
-          n: [0, -1, 0],
-          f: [1, 0, 0],
-          joint: J.ankle,
-        },
-      };
-    case "foot": {
-      // a toe pin runs across its toe, square to the way it points, so a positive
-      // curl always turns the toe down — the back toe's pin comes out reversed
-      const toeSlot = ({ yaw }) => {
-        const c = Math.cos(TOE_PITCH);
-        return {
-          pos: [
-            Math.sin(yaw) * p.w * 0.4,
-            -p.h * 0.55,
-            Math.cos(yaw) * p.d * 0.4,
-          ],
-          n: [Math.sin(yaw) * c, -Math.sin(TOE_PITCH), Math.cos(yaw) * c],
-          f: [Math.cos(yaw), 0, -Math.sin(yaw)],
-          anchor: "axis",
-          joint: J.claw,
-        };
-      };
-      return {
-        mount: hangMount([1, 0, 0]),
-        ...Object.fromEntries(FOOT_TOES.map((t, i) => [`toe${i}`, toeSlot(t)])),
-      };
-    }
-    case "toe":
-      return {
-        mount: axisMount(),
-        tip: {
-          pos: [0, -p.len - 0.01, 0],
-          n: [0, -Math.cos(0.2), -Math.sin(0.2)],
-          f: [1, 0, 0],
-          anchor: "axis",
-          joint: J.claw,
-        },
-      };
-    case "claw":
-      return { mount: axisMount() };
-  }
-  return {};
-}
-
-export const PHOENIX_KIT = createKit({
-  params: PHOENIX_PARAMS,
-  builders: {
-    chest,
-    belly,
-    head,
-    upperWing,
-    foreWing,
-    hand,
-    feather,
-    covert,
-    plume,
-    plumeLink,
-    tailHub,
-    ribbonRoot,
-    streamer,
-    ocellus,
-    thigh,
-    shin,
-    foot,
-    toe,
-    claw,
+    },
   },
-  slots: phoenixSlots,
+  belly: {
+    params: PHOENIX_PARAMS.belly,
+    layout: bellyLayout,
+    shapes: bellyShapes,
+    slots: (p, B) => ({
+      mount: { pos: [0, 0, 0], n: [0, 0, 1], f: [1, 0, 0] },
+      tail: {
+        pos: [0, p.h * 0.1, -p.len - 0.16],
+        n: [0, 0, -1],
+        f: [1, 0, 0],
+        joint: J.tail,
+      },
+      hipL: {
+        pos: [-B.keelW / 2, -p.h * 0.2, -p.len * 0.42],
+        n: [-1, 0, 0],
+        f: [0, 0, 1],
+        joint: J.hip,
+      },
+      hipR: {
+        pos: [B.keelW / 2, -p.h * 0.2, -p.len * 0.42],
+        n: [1, 0, 0],
+        f: [0, 0, -1],
+        joint: J.hip,
+      },
+    }),
+  },
+  head: {
+    params: PHOENIX_PARAMS.head,
+    layout: headLayout,
+    shapes: headShapes,
+    slots: () => ({ mount: { pos: [0, 0, 0], n: [0, 0, -1], f: [1, 0, 0] } }),
+  },
+  upperWing: {
+    params: PHOENIX_PARAMS.upperWing,
+    shapes: wingBone,
+    slots: (p) => ({
+      mount: hangMount(),
+      elbow: endDown(p.len, J.elbow),
+      ...rowSlots("upperWing", p),
+    }),
+  },
+  foreWing: {
+    params: PHOENIX_PARAMS.foreWing,
+    shapes: wingBone,
+    slots: (p) => ({
+      mount: hangMount([1, 0, 0]),
+      wrist: endDown(p.len, J.wrist),
+      ...rowSlots("foreWing", p),
+    }),
+  },
+  hand: {
+    params: PHOENIX_PARAMS.hand,
+    shapes: handShapes,
+    slots: (p) => ({ mount: hangMount([1, 0, 0]), ...rowSlots("hand", p) }),
+  },
+  feather: {
+    params: PHOENIX_PARAMS.feather,
+    shapes: vane,
+    slots: () => ({ mount: axisMount() }),
+  },
+  covert: {
+    params: PHOENIX_PARAMS.covert,
+    shapes: covertShapes,
+    slots: () => ({ mount: axisMount() }),
+  },
+  plume: {
+    params: PHOENIX_PARAMS.plume,
+    shapes: plumeShapes,
+    slots: (p) => ({
+      mount: axisMount(),
+      bend: plumeBend(-PLUME_DROP - p.len / PLUME_SEGMENTS, [0, 0, 1]),
+    }),
+  },
+  plumeLink: {
+    params: PHOENIX_PARAMS.plumeLink,
+    shapes: plumeLinkShapes,
+    slots: (p) => ({
+      mount: axisMount(),
+      bend: plumeBend(-p.len / PLUME_SEGMENTS, [1, 0, 0]),
+    }),
+  },
+  tailHub: {
+    params: PHOENIX_PARAMS.tailHub,
+    layout: hubLayout,
+    shapes: tailHubShapes,
+    slots: (p, H) => ({
+      mount: { pos: [0, 0, 0], n: [0, 0, 1], f: [1, 0, 0] },
+      // the plumes, bottom to top on the one upright bolt
+      ...Object.fromEntries(
+        TAIL_FAN.map((_, i) => [
+          `plume${i}`,
+          {
+            pos: [0, -H.stack / 2 + (i + 0.5) * FAN_PITCH, H.boltZ],
+            n: [0, 0, -1],
+            f: [0, 1, 0],
+            anchor: "axis",
+            joint: J.fan,
+          },
+        ]),
+      ),
+      // streamers: a ball each on the deck's rear edge
+      ...Object.fromEntries(
+        Array.from({ length: STREAMERS }, (_, i) => [
+          `stream${i}`,
+          {
+            pos: [(i - 0.5) * 0.22, H.deckY + 0.06, -p.len],
+            n: [0, 0, -1],
+            f: [1, 0, 0],
+            joint: J.ribbon,
+          },
+        ]),
+      ),
+    }),
+  },
+  ribbonRoot: {
+    params: PHOENIX_PARAMS.ribbonRoot,
+    shapes: ribbonRootShapes,
+    slots: (p) => ({
+      mount: { pos: [0, 0, 0], n: [0, 0, 1], f: [1, 0, 0] },
+      // the ribbon's first pin: lateral, so the ribbon waves up and down
+      tip: streamerPin([0, 0, -p.len - 0.03], [0, 0.04, -1]),
+    }),
+  },
+  streamer: {
+    params: PHOENIX_PARAMS.streamer,
+    shapes: streamerShapes,
+    slots: (p) => ({
+      mount: axisMount(),
+      tip: streamerPin([0, -p.len - 0.04, 0], [0, -1, 0]),
+    }),
+  },
+  ocellus: {
+    params: PHOENIX_PARAMS.ocellus,
+    shapes: ocellusShapes,
+    slots: () => ({ mount: axisMount() }),
+  },
+  thigh: {
+    params: PHOENIX_PARAMS.thigh,
+    shapes: thighShapes,
+    slots: (p) => ({ mount: hangMount(), knee: endDown(p.len, J.knee) }),
+  },
+  shin: {
+    params: PHOENIX_PARAMS.shin,
+    shapes: shinShapes,
+    slots: (p) => ({
+      mount: hangMount([1, 0, 0]),
+      ankle: endDown(p.len, J.ankle),
+    }),
+  },
+  foot: {
+    params: PHOENIX_PARAMS.foot,
+    shapes: footShapes,
+    slots: (p) => ({
+      mount: hangMount([1, 0, 0]),
+      ...Object.fromEntries(
+        FOOT_TOES.map((t, i) => [`toe${i}`, toeSlot(p, t)]),
+      ),
+    }),
+  },
+  toe: {
+    params: PHOENIX_PARAMS.toe,
+    shapes: toeShapes,
+    slots: (p) => ({
+      mount: axisMount(),
+      tip: {
+        pos: [0, -p.len - 0.01, 0],
+        n: [0, -Math.cos(0.2), -Math.sin(0.2)],
+        f: [1, 0, 0],
+        anchor: "axis",
+        joint: J.claw,
+      },
+    }),
+  },
+  claw: {
+    params: PHOENIX_PARAMS.claw,
+    shapes: clawShapes,
+    slots: () => ({ mount: axisMount() }),
+  },
 });

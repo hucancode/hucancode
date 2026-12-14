@@ -348,3 +348,126 @@ export function assembleModel(items, u, refFn = null) {
   }
   return out;
 }
+
+// memoize a pose sampler `(u) -> items` over build progress, for assembleModel's
+// refFn: a whole build asks for the same few starts again and again
+export function refPoseCache(sampleAt) {
+  const cache = new Map();
+  return (u) => {
+    const key = Math.round(u * 1e6);
+    if (!cache.has(key)) cache.set(key, sampleAt(u));
+    return cache.get(key);
+  };
+}
+
+// ---- MORPH ----------------------------------------------------------------------
+// Carries a figure on to another pose with its pieces coming apart: `live` is the
+// figure as it is now and goes on moving, and each piece keeps following it until its
+// moment to leave. Then it keeps its size, lifts off its seat where `anchorAt(moment)`
+// had it, tumbles to a spot hanging near its seat
+// in `to`, turned every which way, and once every piece is there, settles into its
+// seat. Both lists are the same figure in two poses, item for item.
+// Pieces go in chain order from the leaf bones down to the root, both ways, each piece
+// at its own moment, so the pieces of one part come and go one by one, evenly
+// spread from the first leaf to the root: the leaves
+// leave first and the root last, and when the settling starts the leaves seat first
+// and the root last. The first to leave fly longest and slowest, the last to leave fly
+// short and fast, and each arrives at its spot on its own, the root last. A piece waiting for
+// its turn hovers: it bobs and rocks where it hangs. On its turn it eases out to its
+// ready spot, a little way off its seat along the seat's normal and turned true, then
+// snaps in along the normal. The settling is quick for the first pieces to seat and
+// slow for the last.
+export const MORPH = {
+  leave: 0.36, // when the root leaves, as a fraction of the morph
+  flight: [0.24, 0.15], // how long a piece takes to reach its spot, leaf and root
+  gather: 0.6, // when the settling starts, after the root has reached its spot
+  seat: 0.26, // how long the settling takes to pass from the leaves to the root
+  settle: [0.05, 0.14], // how long a piece takes to settle into its seat, leaf and root
+  align: 0.65, // the share of that spent turning and moving to the ready spot; the rest snaps in
+  ready: [0.5, 1], // how far out along its seat's normal the ready spot is
+  chain: 0.5, // how much a piece's turn follows its bone's depth rather than chance
+  jitter: 0.08,
+  steps: 48, // the moments a piece can leave at, over the morph // hashed extra delay in leaving
+  reach: [3, 9], // how far from its seat a piece hangs while it waits
+  turns: [1, 2], // whole turns about its own axis during the flight
+  bob: 0.4, // how far a waiting piece drifts about its spot
+  rock: 0.3, // how far a waiting piece rocks, radians
+  cycles: 3, // bobs and rocks over the morph
+};
+
+// a hashed direction on the unit sphere
+const unitAt = (i, salt) => {
+  const y = 2 * hash01(i, salt) - 1;
+  const r = Math.sqrt(1 - y * y);
+  const a = Math.PI * 2 * hash01(i, salt + 1);
+  return [Math.cos(a) * r, y, Math.sin(a) * r];
+};
+const turn = (axis, angle) => m3AxisAngle(...axis, angle);
+
+export function morphItems(live, to, u, anchorAt, M = MORPH) {
+  const maxDepth = Math.max(1, ...live.map((it) => it.depth));
+  const rankOf = new Float64Array(live.length);
+  live
+    .map((it, i) => [
+      i,
+      (it.depth / maxDepth) * M.chain + hash01(i, 20) * (1 - M.chain),
+    ])
+    .sort((p, q) => q[1] - p[1])
+    .forEach(([i], k) => (rankOf[i] = k / (live.length - 1)));
+  return live.map((seated, i) => {
+    const b = to[i];
+    const rank = rankOf[i];
+    const leave =
+      Math.round((rank * M.leave + hash01(i, 1) * M.jitter) * M.steps) /
+      M.steps;
+    const a = u < leave ? seated : anchorAt(leave)[i];
+    const progress = (start, span, ease) =>
+      ease(Math.min(1, Math.max(0, (u - start) / span)));
+    const fly = progress(
+      leave,
+      M.flight[0] + rank * (M.flight[1] - M.flight[0]),
+      eases.inOutCubic,
+    );
+    const start = M.gather + rank * M.seat;
+    const span = M.settle[0] + rank * (M.settle[1] - M.settle[0]);
+    const align = progress(start, span * M.align, eases.outCubic);
+    const snap = progress(
+      start + span * M.align,
+      span * (1 - M.align),
+      eases.inCubic,
+    );
+    const waiting = fly * (1 - align);
+    const sway = Math.sin(Math.PI * 2 * (M.cycles * u + hash01(i, 2)));
+    const reach = M.reach[0] + (M.reach[1] - M.reach[0]) * hash01(i, 3);
+    const [sx, sy, sz] = unitAt(i, 4);
+    const spot = [sx, Math.abs(sy), sz].map((v, k) => b.t[k] + v * reach);
+    const standoff = M.ready[0] + (M.ready[1] - M.ready[0]) * hash01(i, 16);
+    const ready = b.t.map((v, k) => v + b.an[k] * standoff);
+    const bob = unitAt(i, 6).map((v) => v * M.bob * sway * waiting);
+    const t = [0, 1, 2].map(
+      (k) =>
+        a.t[k] +
+        (spot[k] - a.t[k]) * fly +
+        (ready[k] - spot[k]) * align +
+        (b.t[k] - ready[k]) * snap +
+        bob[k],
+    );
+    const turns =
+      Math.round(M.turns[0] + (M.turns[1] - M.turns[0]) * hash01(i, 8)) *
+      (hash01(i, 9) < 0.5 ? -1 : 1);
+    const hung = m3Mul(turn(unitAt(i, 10), Math.PI * 2 * hash01(i, 12)), b.m);
+    const toward = (m0, m1, w) =>
+      qToM3(qSlerp(Q_ID, qFromM3(m3Mul(m1, m3Inv(m0))), w));
+    const m = m3Mul(
+      turn(unitAt(i, 13), M.rock * sway * waiting),
+      m3Mul(
+        toward(hung, b.m, align),
+        m3Mul(
+          turn(unitAt(i, 15), turns * 2 * Math.PI * fly),
+          m3Mul(toward(a.m, hung, fly), a.m),
+        ),
+      ),
+    );
+    return { ...a, m, t };
+  });
+}
