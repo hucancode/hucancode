@@ -15,6 +15,7 @@
     { href: "/caligraphy", name: "Caligraphy", thumb: "/assets/thumb/caligraphy.png" },
     { href: "/mech", name: "Mech", thumb: "/assets/thumb/mech.png" },
     { href: "/atlas", name: "Atlas", thumb: "/assets/thumb/atlas.png" },
+    { href: "/phoenix", name: "Phoenix", thumb: "/assets/thumb/phoenix.png" },
     { href: "/poker", name: "Poker", thumb: "/assets/thumb/poker.png" },
     { href: "/radiance", name: "Radiance Cascades", thumb: "/assets/thumb/radiance.png" },
   ];

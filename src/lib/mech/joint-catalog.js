@@ -23,7 +23,10 @@ export const JOINT_PARAMS = {
   hinge: { ...HINGE, tang: 0, discF: 0, discM: 0 },
   discHinge: { ...HINGE },
   wrist: { ...HINGE, tang: 0, discF: 0, discMid: 1, discM: 1 },
+  // the yokes clear while each jaw is wider than the other's knuckle (lugD)
+  cardan: { ...HINGE, lugD: 0.45, discF: 0, discM: 0 },
   pin: { pinR: 0.14, jaw: 0.24, lugT: 0.12, clr: 0.03, pinOut: 0.05 },
+  gimbal: { pinR: 0.14, jaw: 0.24, lugT: 0.12, clr: 0.03, pinOut: 0.05 },
   ball: {
     ballR: 0.3,
     socketT: 0.1,

@@ -36,6 +36,23 @@ export function createRig({
   return { model, rig: driver, ctx };
 }
 
+// FLANKED CHANNELS — a symmetric rig is always split: `elbowL` and `elbowR` are two
+// channels on two bones. `channels` names the ones that live on a flank; every
+// other channel is a spine channel and keeps its bare name.
+export function createSides(channels) {
+  const SIDES = ["L", "R"];
+  const SIDED = new Set(channels);
+  const chan = (key, S) => (SIDED.has(key) ? key + S : key);
+  // a bare pose spread onto both flanks
+  const forSides = (pose) =>
+    Object.fromEntries(
+      Object.entries(pose).flatMap(([k, v]) =>
+        SIDED.has(k) ? SIDES.map((S) => [k + S, v]) : [[k, v]],
+      ),
+    );
+  return { SIDES, SIDED, chan, forSides };
+}
+
 // a rig is baked geometry: rebuild only when its seed changes
 export function rigCache(create) {
   let cached = null,

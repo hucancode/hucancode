@@ -11,7 +11,7 @@
 //   wrist                        [bend, tilt, twist]
 //   ball (waist / neck)          one free bone, its three euler channels
 import { ATLAS_KIT } from "./parts.js";
-import { createRig, rigCache, boundsY } from "../rig.js";
+import { createRig, rigCache, boundsY, createSides } from "../rig.js";
 import { clamp } from "../../math/scalar.js";
 
 // The channels that live on a limb, and so exist once per flank: the rig is ALWAYS
@@ -31,7 +31,6 @@ export const SIDE_CHANNELS = [
   "knee",
   "ankle",
 ];
-export const SIDES = ["L", "R"];
 
 const CURL = [
   { in: [0, 0.5], out: [0, -Math.PI / 6] }, // knuckle: leads, and is spent by the halfway mark
@@ -45,17 +44,10 @@ const curlSeg = (i, curl) => {
   return lo + (hi - lo) * clamp((curl - a) / (b - a), 0, 1);
 };
 
-export const SIDED = new Set([...SIDE_CHANNELS, ...CURL_SEG]);
-// a channel's name on flank S — spine channels have no flank and keep their own
-export const chan = (key, S) => (SIDED.has(key) ? key + S : key);
-export const forSides = (pose) => {
-  const out = {};
-  for (const [k, v] of Object.entries(pose)) {
-    if (SIDED.has(k)) for (const S of SIDES) out[k + S] = v;
-    else out[k] = v;
-  }
-  return out;
-};
+export const { SIDES, SIDED, chan, forSides } = createSides([
+  ...SIDE_CHANNELS,
+  ...CURL_SEG,
+]);
 
 const ATLAS_POSE = {
   headYaw: 0,
