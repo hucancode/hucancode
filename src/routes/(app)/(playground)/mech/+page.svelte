@@ -153,13 +153,6 @@ const PART_CTL = {
   function shuffle() { seed = (seed + 1) | 0; }
 
   function playAssemble() { asmCache.clear(); asmOff0 = drig.offset; asm = 0; asmPlay = true; }
-  // scrub start: freeze the ride offset the current build clock implies, so
-  // the anchors stay world-fixed while dragging even though autoplay keeps
-  // moving the body
-  function grabAsm() {
-    asmPlay = false;
-    asmOff0 = drig.offset - asm * (autoplay ? BUILD_SECONDS / LAP_SECONDS : 0);
-  }
 
   // frozen WORLD anchors for the build: groups form at the pose the body had
   // when they started, then convert to the local frame for the dock flight.
@@ -269,8 +262,6 @@ const PART_CTL = {
     <footer>
       <menu>
         <li><button type="button" onclick={playAssemble}>▶ Assemble</button></li>
-        <li><input type="range" min="0" max="1" step="0.001" bind:value={asm} onpointerdown={grabAsm} /></li>
-        <li><output>{asm.toFixed(2)}</output></li>
       </menu>
     </footer>
   {/if}

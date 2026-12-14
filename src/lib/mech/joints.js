@@ -34,7 +34,7 @@ import {
 
 export const HPI = Math.PI / 2;
 
-const JOINT_DEFAULTS = {
+export const JOINT_DEFAULTS = {
   // pinOut = how far the pin pokes past the outer clevis's outboard lug faces;
   // 0 keeps it inside the clevis (clamped to PIN_OUT_MIN, not truly flush)
   hinge: {
@@ -99,7 +99,7 @@ export function hingeDims(p = {}) {
   };
 }
 
-function ballDims(p = {}) {
+export function ballDims(p = {}) {
   const q = { ...JOINT_DEFAULTS.ball, ...p };
   return {
     ...q,
@@ -214,9 +214,13 @@ function hingeFemale(add, p, { base = true, disc = false, pin = true } = {}) {
 }
 
 // HINGE MALE — the nested inner fork, or a solid tang, + its base
-function hingeMale(add, p, { base = true, disc = false, tang = false } = {}) {
+function hingeMale(
+  add,
+  p,
+  { base = true, disc = false, tang = !!p.tang } = {},
+) {
   const d = hingeDims(p);
-  fork(add, d, d.jaw, false, tang || !!d.tang);
+  fork(add, d, d.jaw, false, tang);
   if (base) hingeBase(add, p, { female: false, disc });
 }
 
@@ -375,6 +379,64 @@ const pin = {
   mounts: () => faces(0, 0, X),
 };
 
+// GIMBAL — a bare pin with a gimbal knuckle on it and a ferrule below: THREE
+// revolutes through one point, for a blade that must fan, flex and roll at its root
+// (a feather). The pin swings the blade in its plane (x), the knuckle tips it out of
+// that plane (z), the ferrule rolls it about its own length (y).
+const gimbal = {
+  dof: [
+    { axis: "x", at: () => O },
+    { axis: "z", at: () => O },
+    { axis: "y", at: () => O },
+  ],
+  pose: ["swing", "flex", "roll"],
+  pieces: [
+    { bone: -1, build: (add, p) => hingePin(add, p) },
+    { bone: 1, build: (add, p) => add(sphere(hingeDims(p).pinR * 1.5, 12, 8)) },
+    {
+      bone: 2,
+      build: (add, p) => {
+        const r = hingeDims(p).pinR;
+        add(translate(cylinder(r * 1.1, r * 3, 12), 0, -r * 3, 0));
+      },
+    },
+  ],
+  mounts: () => faces(0, 0, X),
+};
+
+// CARDAN — a universal joint: the parent's yoke and the child's yoke, the child's
+// turned a quarter turn about Y, both pinned through one SPIDER at the origin. TWO
+// bones through one point, so it costs no more length than a hinge — swing on the
+// parent's pin (x, the spider rides it), then tilt on the child's (z). The yokes
+// clear each other as long as each jaw is wider than the other's knuckle.
+const cardanSpider = (add, p) => {
+  const d = hingeDims(p);
+  add(translate(box(d.jawW * 0.8, d.pinR * 2.6, d.jaw * 0.8), 0, 0, 0));
+  const half = d.jaw / 2 + d.lugT + PIN_OUT_MIN;
+  add(translate(rotX(cylinder(d.pinR, 2 * half, 20), HPI), 0, 0, -half));
+};
+const cardan = {
+  dof: [
+    { axis: "x", at: () => O },
+    { axis: "z", at: () => O },
+  ],
+  pose: ["swing", "tilt"],
+  pieces: [
+    femaleP,
+    { bone: 0, build: cardanSpider },
+    {
+      bone: 1,
+      build: (add, p) =>
+        hingeMale((g) => add(rotY(g, HPI)), p, {
+          base: p.baseM !== false,
+          disc: !!p.discM,
+          tang: false,
+        }),
+    },
+  ],
+  mounts: clevisMounts,
+};
+
 // DISC HINGE — clevis-and-pin with a DISC on each base. A disc is a body of
 // revolution, i.e. a TURNTABLE: bolted face to face it spins. So the block is
 // three revolutes in series and costs THREE bones —
@@ -488,6 +550,8 @@ export const JOINTS = {
   hinge,
   hingeTwist,
   pin,
+  gimbal,
+  cardan,
   discHinge,
   wrist,
   ball,

@@ -10,8 +10,7 @@
 // page ever touches.
 import { DRAGON_KIT, DRAGON_JOINTS } from "./parts.js";
 import { createRig, rigCache } from "../rig.js";
-import { buildSpline } from "../../math/curve.js";
-import { vSub, vLen, vNorm, vCross } from "../../math/mat3.js";
+import { rideLoop, spineOnPath } from "../solvers/ride.js";
 
 // angles are RADIANS end to end here; degrees live only in the UI pages.
 const DEG = Math.PI / 180; // radian value of one degree, for writing constants
@@ -74,7 +73,7 @@ const limb = (S, seg, kind, sign, phase) => {
   ];
 };
 
-const DRAGON_DEF = [
+export const DRAGON_DEF = [
   { name: "head", part: "head", pivot: "neck" }, // root
   { name: "jaw", part: "jaw", parent: "head", at: "jaw", angles: [["jaw", 1]] },
   {
@@ -137,62 +136,31 @@ const LOOP_PTS = [
   [5.5, 2.8, -5.5],
 ];
 
-// buildSpline (math/curve.js) speaks {x,y,z}; the rig speaks [x,y,z] arrays —
-// adapt, keeping the { total, posAt, tangentAt } contract (marchBack bisects
-// through posAt). curve.tan already returns a unit vector.
-function makeLoop(pts) {
-  const c = buildSpline(pts.map(([x, y, z]) => ({ x, y, z })));
-  return {
-    total: c.total,
-    posAt: (s) => {
-      const p = c.pos(s);
-      return [p.x, p.y, p.z];
-    },
-    tangentAt: (s) => {
-      const t = c.tan(s);
-      return [t.x, t.y, t.z];
-    },
-  };
-}
-
 let _defaultLoop = null;
-const defaultLoop = () => (_defaultLoop ??= makeLoop(LOOP_PTS));
+const defaultLoop = () => (_defaultLoop ??= rideLoop(LOOP_PTS));
 
-// walk BACKWARD along the loop from s until the CHORD to the anchor equals
-// dist — chord, not arc, so a rigid part spans its two pivots exactly. Since
-// the loop is arc-length parameterised, chord(k) <= k, so the crossing sits at
-// k >= dist: bracket from there instead of scanning from zero.
-function marchBack(loop, s, dist) {
-  if (dist <= 1e-9) return s;
-  const anchor = loop.posAt(s);
-  const chord = (k) => vLen(vSub(loop.posAt(s - k), anchor));
-  let lo = dist;
-  if (chord(lo) >= dist - 1e-9) return s - lo; // straight run: chord == arc
-  const cap = loop.total * 0.5;
-  let hi = lo,
-    step = Math.max(dist * 0.25, loop.total / 1500);
-  while (hi < cap) {
-    hi = Math.min(cap, hi + step);
-    if (chord(hi) >= dist) break;
-    step *= 2;
-  }
-  for (let i = 0; i < 24; i++) {
-    const m = (lo + hi) / 2;
-    if (chord(m) < dist) lo = m;
-    else hi = m;
-  }
-  return s - (lo + hi) / 2;
-}
+// the ride path is the solve argument; without one the dragon flies its own loop
+const spineOnLoop = (o, d, ctx, path) =>
+  spineOnPath(o, d, ctx, path ?? defaultLoop());
 
-// orthonormal frame with local +Z aligned to z, +Y as up as possible
-// (columns X, Y, Z)
-function frameFromZ(z) {
-  const Z = vNorm(z);
-  let X = vCross([0, 1, 0], Z);
-  if (vLen(X) < 1e-4) X = vCross([1, 0, 0], Z); // tangent went vertical
-  X = vNorm(X);
-  const Y = vCross(Z, X);
-  return [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]];
+// LIMBS — the sliders, plus the swim stroke layered on top. One driven bone each:
+// the shoulder / hip disc, the elbow / knee pin.
+function swimLimbs(o, d) {
+  const swimLap = o.swim ?? o.offset; // one timeline drives ride and gait
+  for (const x of d.links) {
+    if (!x.limb) continue;
+    const m = LIMB[x.limb];
+    const ph =
+      ((((swimLap % 1) + 1) % 1) * SWIM.strokes + (x.phase || 0)) * 2 * Math.PI;
+    // the disc channels read the flank's sign (its pin is reversed); the pin
+    // channels (elbow, knee) bend the same way on both sides
+    const s = m.mirror ? x.sign : 1;
+    d.setDOF(
+      x.name,
+      m.dof,
+      s * (o[m.key] + SWIM[m.amp] * Math.sin(ph + m.lag)),
+    );
+  }
 }
 
 export function createDragonRig(seed = 1) {
@@ -211,64 +179,16 @@ export function createDragonRig(seed = 1) {
       const tailChord = TAIL_P.coreLen; // orients the last link
       return { spine, pitch, tailChord };
     },
-    solve(o, d, c, path) {
-      const { spine, tailChord } = c;
-      // `path` (optional) = an external ride curve { total, posAt(s), tangentAt(s) }
-      // in RIG SPACE (y-up); defaults to the built-in flight loop.
-      const loop = path ?? defaultLoop();
-
-      // spine pivots, chord-marched backward from the head anchor
-      const sList = [(((o.offset % 1) + 1) % 1) * loop.total];
-      for (const x of spine) sList.push(marchBack(loop, sList.at(-1), x.pitch));
-      const piv = sList.map((s) => loop.posAt(s));
-      const qTail = loop.posAt(marchBack(loop, sList.at(-1), tailChord));
-
-      // world frame per chain link: +Z = the forward chord from its own pivot to
-      // the NEXT pivot down the chain (piv[i] -> piv[i+1] runs tailward)
-      const frames = [frameFromZ(loop.tangentAt(sList[0]))]; // head
-      for (let i = 1; i < piv.length - 1; i++)
-        frames.push(frameFromZ(vSub(piv[i], piv[i + 1])));
-      frames.push(frameFromZ(vSub(piv.at(-1), qTail))); // tail
-
-      // SPINE — one free bone per ball. setPartWorld takes the PART frame the
-      // curve wants and handles the seating (seatRᵀ) and the bone's own rest
-      // rotation, so the solver only thinks about part frames.
-      d.root.set({ offset: piv[0], rot: frames[0] }); // the root part sits square on its bone
-      spine.forEach((x, i) => d.setPartWorld(x.name, 0, frames[i + 1]));
-
-      // LIMBS — the sliders, plus the swim stroke layered on top. One driven bone
-      // each: the shoulder / hip disc, the elbow / knee pin.
-      const swimLap = o.swim ?? o.offset; // one timeline drives ride and gait
-      for (const x of d.links) {
-        if (!x.limb) continue;
-        const m = LIMB[x.limb];
-        const ph =
-          ((((swimLap % 1) + 1) % 1) * SWIM.strokes + (x.phase || 0)) *
-          2 *
-          Math.PI;
-        // the disc channels read the flank's sign (its pin is reversed); the pin
-        // channels (elbow, knee) bend the same way on both sides
-        const s = m.mirror ? x.sign : 1;
-        d.setDOF(
-          x.name,
-          m.dof,
-          s * (o[m.key] + SWIM[m.amp] * Math.sin(ph + m.lag)),
-        );
-      }
-    },
+    solve: [spineOnLoop, swimLimbs],
   });
 
-  // the dragon's public model keeps its (pose, path, opts) signature; the
-  // ride path flows through as the solve argument to the generic solve
-  const rigModel = (pose = {}, path = null, opts = {}) =>
-    model(pose, opts, path);
-  return { model: rigModel, pitch: ctx.pitch, rig };
+  return { model, pitch: ctx.pitch, rig };
 }
 
 // the compiled rig is cached per seed, so calling dragonModel() every frame
 // stays cheap
 const rigFor = rigCache(createDragonRig);
 
-export function dragonModel(seed = 1, pose = {}, path = null, opts = {}) {
-  return rigFor(seed).model(pose, path, opts);
+export function dragonModel(seed = 1, pose = {}, opts = {}, path = null) {
+  return rigFor(seed).model(pose, opts, path);
 }

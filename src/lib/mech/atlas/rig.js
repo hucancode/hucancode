@@ -11,8 +11,10 @@
 //   wrist                        [bend, tilt, twist]
 //   ball (waist / neck)          one free bone, its three euler channels
 import { ATLAS_KIT } from "./parts.js";
-import { createRig, rigCache, boundsY } from "../rig.js";
+import { createRig, rigCache, createSides, chain } from "../rig.js";
 import { clamp } from "../../math/scalar.js";
+import { ik2, tipOf } from "../solvers/ik2.js";
+import { drivenKeys } from "../solvers/driven.js";
 
 // The channels that live on a limb, and so exist once per flank: the rig is ALWAYS
 // split, `shoulderL` and `shoulderR` are two channels on two bones, and nothing
@@ -31,31 +33,20 @@ export const SIDE_CHANNELS = [
   "knee",
   "ankle",
 ];
-export const SIDES = ["L", "R"];
 
-const CURL = [
-  { in: [0, 0.5], out: [0, -Math.PI / 6] }, // knuckle: leads, and is spent by the halfway mark
-  { in: [0.2, 0.8], out: [0, Math.PI / 4] }, // middle:  takes over where the knuckle stops
-  { in: [0.5, 1], out: [0, Math.PI / 4] }, // tip:     finishes the fist
+// the fist closes knuckle first and is spent by the halfway mark; the middle takes
+// over where the knuckle stops and the tip finishes it
+const CURL_RAMPS = [
+  { to: "curlBase", in: [0, 0.5], out: [0, -Math.PI / 6] },
+  { to: "curlMid", in: [0.2, 0.8], out: [0, Math.PI / 4] },
+  { to: "curlTip", in: [0.5, 1], out: [0, Math.PI / 4] },
 ];
-export const CURL_SEG = ["curlBase", "curlMid", "curlTip"]; // what the digits bind, not `curl`
-const curlSeg = (i, curl) => {
-  const [a, b] = CURL[i].in,
-    [lo, hi] = CURL[i].out;
-  return lo + (hi - lo) * clamp((curl - a) / (b - a), 0, 1);
-};
+export const CURL_SEG = CURL_RAMPS.map((r) => r.to); // what the digits bind, not `curl`
 
-export const SIDED = new Set([...SIDE_CHANNELS, ...CURL_SEG]);
-// a channel's name on flank S — spine channels have no flank and keep their own
-export const chan = (key, S) => (SIDED.has(key) ? key + S : key);
-export const forSides = (pose) => {
-  const out = {};
-  for (const [k, v] of Object.entries(pose)) {
-    if (SIDED.has(k)) for (const S of SIDES) out[k + S] = v;
-    else out[k] = v;
-  }
-  return out;
-};
+export const { SIDES, SIDED, chan, forSides } = createSides([
+  ...SIDE_CHANNELS,
+  ...CURL_SEG,
+]);
 
 const ATLAS_POSE = {
   headYaw: 0,
@@ -122,21 +113,11 @@ const hipDrop = (L, level) =>
 // the shin back to meet it.
 const solveLeg = (L, hip, knee, ankle, level) => {
   const { Lt, Ls, hipY, ankleY } = L;
-  const z = Lt * Math.sin(hip) + Ls * Math.sin(hip + knee);
-  const y = Lt * Math.cos(hip) + Ls * Math.cos(hip + knee);
+  const { z, y } = tipOf(Lt, Ls, hip, knee);
   const floor = hipY - hipDrop(L, level) - ankleY;
   const planted = y >= floor - 1e-9; // it reached the floor, so it stands on it
-  const down = Math.min(y, floor);
-  // A target further off than the leg is long straightens it: the fold clamps to
-  // nothing and the leg reaches along the same line, so the foot falls SHORT of the
-  // target rather than off it — and short of a target on the floor is above it.
-  const r = Math.hypot(z, down);
-  const k = -Math.acos(
-    clamp((r * r - Lt * Lt - Ls * Ls) / (2 * Lt * Ls), -1, 1),
-  );
-  const h =
-    Math.atan2(z, down) - Math.atan2(Ls * Math.sin(k), Lt + Ls * Math.cos(k));
-  return { hip: h, knee: k, ankle: planted ? -(h + k) : ankle };
+  const { a, b } = ik2(Lt, Ls, z, Math.min(y, floor));
+  return { hip: a, knee: b, ankle: planted ? -(a + b) : ankle };
 };
 
 // ---- THE LINKS --------------------------------------------------------------
@@ -183,14 +164,16 @@ const side = (S, sgn) => {
     },
     // three fingers, three digits each, every knuckle on its own slice of the curl
     ...[0, 1, 2].flatMap((f) =>
-      [0, 1, 2].map((i) => ({
-        name: `dig${S}${f}${i}`,
-        part: "digit",
-        params: { w: 0.1 * (1 - i * 0.12), len: 0.12 },
-        parent: i === 0 ? `palm${S}` : `dig${S}${f}${i - 1}`,
-        at: i === 0 ? `f${f}` : "tip",
-        angles: [c(CURL_SEG[i], 1)],
-      })),
+      chain(3, {
+        name: (i) => `dig${S}${f}${i}`,
+        parent: `palm${S}`,
+        at: `f${f}`,
+        link: (i) => ({
+          part: "digit",
+          params: { w: 0.1 * (1 - i * 0.12), len: 0.12 },
+          angles: [c(CURL_SEG[i], 1)],
+        }),
+      }),
     ),
     // hip: the DISC swings the leg fore/aft (the pin would kick it out sideways)
     {
@@ -246,50 +229,38 @@ export const ATLAS_DEF = [
   ...side("R", -1),
 ];
 
-export function createAtlasRig(seed = 1) {
-  const restPose = atlasPose();
-  let LEG, rootY;
+// both legs are re-solved against the floor the hip level leaves them: the planted
+// one folds into the crouch, the dancing one stays out of the ground
+function legsOnFloor(o, d, { leg, rootY }) {
+  const level = o.hipLevel ?? 0;
+  for (const S of SIDES) {
+    const solved = solveLeg(
+      leg,
+      o[chan("hip", S)],
+      o[chan("knee", S)],
+      o[chan("ankle", S)],
+      level,
+    );
+    for (const key of ["hip", "knee", "ankle"]) o[chan(key, S)] = solved[key];
+  }
+  d.root.setOffset([0, rootY - hipDrop(leg, level), 0]);
+}
 
-  const { model, rig } = createRig({
+// the figure stands on the grid: the soles rest at y = 0, and the standing height
+// frames the view
+const curlKeys = drivenKeys({ curl: CURL_RAMPS }, { SIDES, SIDED, chan });
+
+export function createAtlasRig(seed = 1) {
+  const { model, rig, height } = createRig({
     kit: ATLAS_KIT,
     links: ATLAS_DEF,
-    rest: restPose,
+    rest: atlasPose(),
     seed,
-    setup(d) {
-      LEG = measureLeg(d); // the solver poses off these
-      rootY = d.root.offset()[1];
-      return {};
-    },
-    solve(o, d) {
-      const level = o.hipLevel ?? 0;
-      for (const S of SIDES) {
-        // the curl slider rolls out into the segment channels the digits ride
-        for (let i = 0; i < CURL_SEG.length; i++)
-          o[CURL_SEG[i] + S] = curlSeg(i, o[chan("curl", S)]);
-        // and both legs are re-solved against the floor the hip level leaves them:
-        // the planted one folds into the crouch, the dancing one stays out of the ground
-        const leg = solveLeg(
-          LEG,
-          o[chan("hip", S)],
-          o[chan("knee", S)],
-          o[chan("ankle", S)],
-          level,
-        );
-        for (const key of ["hip", "knee", "ankle"]) o[chan(key, S)] = leg[key];
-      }
-      d.root.setOffset([0, rootY - hipDrop(LEG, level), 0]);
-    },
+    ground: 0,
+    setup: (d) => ({ leg: measureLeg(d) }),
+    solve: [curlKeys, legsOnFloor],
   });
-
-  // stand the figure on the grid: build the rest pose off an unlifted root and push
-  // the root up by the lowest vertex it puts underground (the soles). The span the
-  // same sweep measures is the standing height, which frames the view.
-  const { items, meshes } = model();
-  const b = boundsY(items, meshes);
-  rootY -= b.minY; // the standing root, which the hip level sinks from
-  rig.root.setOffset([0, rootY, 0]);
-
-  return { model, height: b.height, rig };
+  return { model, height, rig };
 }
 
 // one live rig, rebuilt when the color seed changes

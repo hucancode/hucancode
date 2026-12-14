@@ -17,8 +17,8 @@ const D = Math.PI / 180;
 
 const JOINT_LABELS = {
   hinge: "hinge", hingeTwist: "hinge + twist", discHinge: "disc hinge",
-  wrist: "wrist (2 pins + twist)",
-  pin: "bare pin", ball: "ball", pivot: "pivot", prismatic: "prismatic",
+  wrist: "wrist (2 pins + twist)", cardan: "cardan (2 pins, one spider)",
+  pin: "bare pin", gimbal: "gimbal (pin + flex + roll)", ball: "ball", pivot: "pivot", prismatic: "prismatic",
 };
 
 // [key, label, min, max, step?] sliders per joint; a 0/1/1 row is a flag
@@ -33,8 +33,10 @@ const JOINT_CTL = {
   hinge: [...CLEVIS, ["tang", "solid tang", 0, 1, 1], ["discF", "female disc base", 0, 1, 1], ["discM", "male disc base", 0, 1, 1]],
   hingeTwist: [...CLEVIS, ["tang", "solid tang", 0, 1, 1], ["discF", "female disc base", 0, 1, 1]],
   discHinge: CLEVIS,
+  cardan: [...CLEVIS, ["discF", "female disc base", 0, 1, 1], ["discM", "male disc base", 0, 1, 1]],
   wrist: [...CLEVIS, ["tang", "solid tang", 0, 1, 1], ["discF", "top disc base", 0, 1, 1], ["discMid", "middle disc base", 0, 1, 1], ["discM", "bottom disc base", 0, 1, 1]],
   pin: [["pinR", "pin radius", 0.04, 0.24], ["jaw", "span", 0.05, 0.6], ["lugT", "lug thickness", 0.02, 0.3], ["clr", "clearance", 0.004, 0.08], ["pinOut", "pin overhang", 0, 0.2]],
+  gimbal: [["pinR", "pin radius", 0.04, 0.24], ["jaw", "span", 0.05, 0.6], ["lugT", "lug thickness", 0.02, 0.3], ["clr", "clearance", 0.004, 0.08], ["pinOut", "pin overhang", 0, 0.2]],
   pivot: [["barrelR", "barrel radius", 0.12, 0.6], ["barrelLen", "barrel length", 0.3, 1.8], ["flangeR", "flange radius", 0.2, 0.9], ["neckR", "neck radius", 0.08, 0.4], ["neckLen", "neck length", 0.05, 0.5], ["capR", "cap radius", 0.12, 0.6]],
   prismatic: [["sleeveW", "sleeve width", 0.2, 1.0], ["sleeveLen", "sleeve length", 0.3, 1.5], ["sleeveD", "sleeve depth", 0.2, 1.0], ["ramW", "ram width", 0.1, 0.7], ["ramLen", "ram length", 0.2, 1.5]],
   ball: [["ballR", "ball radius", 0.15, 0.6], ["socketT", "socket wall", 0.05, 0.25], ["cut", "socket mouth", 0.4, 0.9], ["studR", "stud radius", 0.05, 0.25], ["studLen", "stud length", 0.1, 0.9], ["flangeW", "flange width", 0.4, 1.6], ["disc", "disc base", 0, 1, 1]],
@@ -45,6 +47,8 @@ const JOINT_CTL = {
 const POSE_CTL = {
   hinge: [["swing", "swing (pin)", -90 * D, 90 * D, D]],
   pin: [["swing", "swing (pin)", -90 * D, 90 * D, D]],
+  gimbal: [["swing", "swing (pin)", -90 * D, 90 * D, D], ["flex", "flex (knuckle)", -60 * D, 60 * D, D], ["roll", "roll (ferrule)", -90 * D, 90 * D, D]],
+  cardan: [["swing", "swing (pin 1)", -90 * D, 90 * D, D], ["tilt", "tilt (pin 2)", -30 * D, 30 * D, D]],
   hingeTwist: [["swing", "swing (pin)", -90 * D, 90 * D, D], ["twist", "twist (disc)", -180 * D, 180 * D, D]],
   discHinge: [["spinF", "female disc spin", -180 * D, 180 * D, D], ["swing", "swing (pin)", -90 * D, 90 * D, D], ["spinM", "male disc spin", -180 * D, 180 * D, D]],
   wrist: [["bend", "bend (pin 1)", -90 * D, 90 * D, D], ["tilt", "tilt (pin 2)", -90 * D, 90 * D, D], ["twist", "twist (disc)", -180 * D, 180 * D, D]],
