@@ -93,7 +93,7 @@ const PART_SLIDERS = {
     ["headL", "skull length", 0.25, 0.8],
     ["headW", "skull width", 0.2, 0.6],
     ["beakL", "beak length", 0.2, 0.8],
-    ["crestL", "crest length", 0.2, 1.2],
+    ["crestL", "comb length", 0.2, 1.2],
   ],
   upperWing: [
     ["len", "length", 0.4, 1.4],

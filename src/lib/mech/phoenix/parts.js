@@ -1,4 +1,4 @@
-// PHOENIX PART KIT — a hovering mech bird: a chest and belly on a waist ball, crested head, a three-bone
+// PHOENIX PART KIT — a hovering mech bird: a chest and belly on a waist ball, combed head, a three-bone
 // wing (upper wing, fore wing, hand) carrying rows of pinned feathers, a fan tail
 // with streamers, and small tucked legs ending in four-toed clawed feet.
 //
@@ -303,8 +303,9 @@ export const TAIL_FAN = [
   [32, 3.1],
   [48, 2.5],
 ].map(([fan, len]) => ({ fan: fan * DEG, len }));
-const FAN_PITCH = 0.045; // bolt length each plume's knuckle takes
-const FAN_KNUCKLE = { r: 0.06, t: 0.034 };
+const PLUME_T = 0.06;
+const FAN_PITCH = 0.075; // bolt length each plume's knuckle takes
+const FAN_KNUCKLE = { r: 0.07, t: 0.06 };
 const fanStack = () => TAIL_FAN.length * FAN_PITCH;
 // each plume is cut across its vane into equal pieces that bend on hinges, so a
 // wave can run down it
@@ -328,53 +329,30 @@ export const FOOT_TOES = [
 // ---- SHAPES -----------------------------------------------------------------
 
 // HULL — chest and belly are each an upper block over a keel, flush on one seam
-// plane, with a belt band round the seam and rib bands wrapping the keel. A sloped
-// box is `sloped` deep at fraction u along it, from its full end (0) to the end its
-// slope drops (1).
-const sloped = ({ s, k }, H, u) => H * (1 - s * (u - k * u * (1 - u)));
-// a box turned so its slope drops under and to the rear (keel), or just to the rear
-// (deck)
+// plane: chamfered boxes, turned so the chamfer drops under and to the rear
+// (keel), or just to the rear (deck)
 const keelBlock = (w, H, len, slope, at) => ({
   prim: "box",
-  args: [w, H, len, slope.s, slope.k],
+  args: [w, H, len, slope],
   rot: [["x", Math.PI]],
   at,
 });
 const deckBlock = (w, H, len, slope, at) => ({
   prim: "box",
-  args: [w, H, len, slope.s, slope.k],
+  args: [w, H, len, slope],
   rot: [["y", Math.PI]],
   at,
 });
-
-const hullBands = ({ w, keelW, len, zMid, ribs, keelDepth }) => [
-  { prim: "box", args: [w + 0.05, 0.08, len * 0.94], at: [0, 0, zMid] }, // seam belt
-  ...ribs.map((z) => {
-    const d = keelDepth(z);
-    return {
-      prim: "box",
-      args: [keelW + 0.05, d + 0.02, 0.07],
-      at: [0, -d / 2, z],
-    };
-  }),
-];
 
 // CHEST — the root: it carries the waist socket at its rear face (its origin) and grows +Z: a
 // flat-backed upper block carrying the shoulder discs, a shallow keel deepest at
 // the breast, and a front armour plate with a low breast boss.
 const CORE_Z = 0.12; // how far the breast boss stands proud of the plate
-const chestLayout = (p) => {
-  const upH = p.h * 0.45,
-    keelH = p.h * 0.46,
-    KEEL = { s: 0.45, k: 0.5 };
-  return {
-    upH,
-    keelH,
-    keelW: p.w * 0.9,
-    KEEL,
-    keelDepth: (z) => sloped(KEEL, keelH, 1 - z / p.len),
-  };
-};
+const chestLayout = (p) => ({
+  upH: p.h * 0.45,
+  keelH: p.h * 0.46,
+  keelW: p.w * 0.9,
+});
 const chestShapes = (p, C) => {
   const front = p.len,
     y = p.h * 0.05,
@@ -382,15 +360,7 @@ const chestShapes = (p, C) => {
     bottom = C.keelH * 0.8;
   return [
     { prim: "box", args: [p.w, C.upH, p.len], at: [0, C.upH / 2, p.len / 2] },
-    keelBlock(C.keelW, C.keelH, p.len, C.KEEL, [0, -C.keelH / 2, p.len / 2]),
-    hullBands({
-      w: p.w,
-      keelW: C.keelW,
-      len: p.len,
-      zMid: p.len / 2,
-      ribs: [0.3, 0.62].map((u) => u * p.len),
-      keelDepth: C.keelDepth,
-    }),
+    keelBlock(C.keelW, C.keelH, p.len, 0.45, [0, -C.keelH / 2, p.len / 2]),
     {
       prim: "box", // armour plate
       args: [p.w * 0.84, top + bottom, 0.05],
@@ -408,32 +378,14 @@ const chestShapes = (p, C) => {
 // BELLY — the rig ROOT. Its front face (its origin) offers the waist socket and it
 // grows -Z: an upper block sloping down to the tail, a keel rising to meet it,
 // the hip discs on the keel's flanks and the tail boss on its rear face.
-const bellyLayout = (p) => {
-  const upH = p.h * 0.45,
-    keelH = p.h * 0.5,
-    UP = { s: 0.45, k: 0.3 },
-    KEEL = { s: 0.7, k: 0.4 };
-  return {
-    upH,
-    keelH,
-    keelW: p.w * 0.84,
-    UP,
-    KEEL,
-    deckTop: (z) => sloped(UP, upH, -z / p.len),
-    keelDepth: (z) => sloped(KEEL, keelH, -z / p.len),
-  };
-};
+const bellyLayout = (p) => ({
+  upH: p.h * 0.45,
+  keelH: p.h * 0.5,
+  keelW: p.w * 0.84,
+});
 const bellyShapes = (p, B) => [
-  deckBlock(p.w, B.upH, p.len, B.UP, [0, B.upH / 2, -p.len / 2]),
-  keelBlock(B.keelW, B.keelH, p.len, B.KEEL, [0, -B.keelH / 2, -p.len / 2]),
-  hullBands({
-    w: p.w,
-    keelW: B.keelW,
-    len: p.len,
-    zMid: -p.len / 2,
-    ribs: [-0.14, -0.8].map((u) => u * p.len),
-    keelDepth: B.keelDepth,
-  }),
+  deckBlock(p.w, B.upH, p.len, 0.45, [0, B.upH / 2, -p.len / 2]),
+  keelBlock(B.keelW, B.keelH, p.len, 0.7, [0, -B.keelH / 2, -p.len / 2]),
   {
     prim: "coneCut", // tail boss
     args: [p.w * 0.36, p.w * 0.26, 0.16, 18],
@@ -442,51 +394,36 @@ const bellyShapes = (p, B) => [
   },
 ];
 
-// PHOENIX HEAD — grows +Z out of the neck stud. A skull box whose brow slopes into
-// the beak, rounded off at the back, cheek plates tapering to the beak, lens
-// eyes under brow plates sunk into the skull's edge, and a flame crest: a fan of
-// blades raked back off a ridge along the crown, with a pair flaring sideways.
+// PHOENIX HEAD — grows +Z out of the neck stud. A skull block ending in a wedge
+// beak, flat lenses set in its flanks under level brow bars, and a comb plate
+// along the crown, front in line with the brows: straight front and rear faces,
+// its top slanting up from the short front to the tall rear.
 const headLayout = (p) => {
   const W = p.headW,
     H = W * 0.85,
     z0 = 0.12,
     zc = z0 + p.headL / 2,
-    yc = 0.06;
-  const SKULL_BROW = { s: 0.35, k: 0.5 };
+    yc = 0.06,
+    eyeZ = zc + p.headL * 0.16;
   return {
     W,
     H,
-    z0,
     zc,
     yc,
     beakZ: z0 + p.headL + p.beakL / 2,
-    eye: { y: yc + H * 0.14, z: zc + p.headL * 0.16 },
-    // the skull's top over the eye, read off its sloped brow
-    browTop:
-      yc + H / 2 - sloped(SKULL_BROW, H, 0) + sloped(SKULL_BROW, H, 0.66),
+    eye: { y: yc + H * 0.14, z: eyeZ },
     crownY: yc + H / 2,
+    browFront: eyeZ + p.headL * 0.28,
+    browLen: p.headL * 0.5,
   };
 };
-const CREST = [
-  [20, 0.55],
-  [36, 0.85],
-  [52, 1],
-  [68, 0.85],
-  [84, 0.6],
-];
+// comb size, in fractions of crestL; slope is the fraction of its height its top
+// drops to the front
+const COMB = { len: 0.84, h: 0.45, slope: 0.5 };
 const headShapes = (p, L) => {
-  const { W, H, z0, zc, yc, beakZ, eye, browTop, crownY } = L;
-  // a crest blade rooted on the crown, raked back and tilted off the vertical
-  const blade = (len, rake, tilt, x, z, t) => ({
-    prim: "box",
-    args: [t, len, 0.13, 0.75, 0.4],
-    from: [0, len / 2, 0],
-    rot: [
-      ["z", tilt],
-      ["x", -rake],
-    ],
-    at: [x, crownY, z],
-  });
+  const { W, H, zc, yc, beakZ, eye, crownY, browFront, browLen } = L;
+  const combLen = p.crestL * COMB.len,
+    combH = p.crestL * COMB.h;
   return [
     {
       prim: "cylinder", // collar
@@ -495,120 +432,66 @@ const headShapes = (p, L) => {
     },
     {
       prim: "box", // skull
-      args: [W, H, p.headL, 0.35, 0.5],
+      args: [W, H, p.headL],
       at: [0, yc, zc],
     },
     {
-      prim: "halfCylinder", // rounded back
-      args: [W / 2, H * 0.9, 16],
-      rot: [["y", Math.PI]],
-      at: [0, yc - H / 2, z0],
-    },
-    {
       prim: "box", // upper beak
-      args: [p.headW * 0.42, 0.16, p.beakL, 0.8, 0.3],
+      args: [W * 0.42, 0.16, p.beakL, 0.8],
       at: [0, 0.02, beakZ],
     },
     {
       prim: "box", // lower beak
-      args: [p.headW * 0.34, 0.08, p.beakL * 0.7, 0.7, 0],
-      rot: [["z", Math.PI]],
+      args: [W * 0.34, 0.08, p.beakL * 0.7],
       at: [0, -0.1, beakZ - p.beakL * 0.15],
     },
-    ...[1, -1].map((s) => {
-      const x = (s * W) / 2;
-      // a disc facing out the side
-      const out = (prim, args, dx) => ({
-        prim,
-        args,
+    ...[1, -1].map((s) => [
+      {
+        prim: "cylinder", // lens
+        args: [0.065, 0.04, 16],
         rot: [["z", -s * HPI]],
-        at: [x + s * dx, eye.y, eye.z],
-      });
-      return [
-        {
-          prim: "box", // cheek plate
-          args: [0.06, H * 0.45, p.headL * 0.75, 0.55, 0],
-          at: [x + s * 0.02, yc - H * 0.24, zc + p.headL * 0.1],
-        },
-        {
-          prim: "sphere", // lens
-          args: [0.06, 14, 8],
-          at: [x + s * 0.01, eye.y, eye.z],
-        },
-        out("cylinder", [0.024, 0.02, 10], 0.06), // pupil
-        {
-          prim: "box", // brow plate, half sunk in the skull
-          args: [0.08, 0.06, 0.28, 0.4, 0],
-          rot: [["x", 0.28]],
-          at: [x, browTop - 0.02, eye.z],
-        },
-      ];
-    }),
+        at: [s * W * 0.5, eye.y, eye.z],
+      },
+      {
+        prim: "box", // brow bar
+        args: [0.08, 0.06, browLen],
+        at: [s * (W / 2 - 0.02), crownY, browFront - browLen / 2],
+      },
+    ]),
     {
-      prim: "box", // crest ridge
-      args: [0.07, 0.05, p.headL * 0.8],
-      at: [0, crownY - 0.01, zc - p.headL * 0.1],
+      prim: "box", // comb
+      args: [0.06, combH, combLen, COMB.slope],
+      at: [0, crownY + combH / 2, browFront - combLen / 2],
     },
-    ...CREST.map(([rake, k], i) =>
-      blade(
-        p.crestL * k,
-        rake * DEG,
-        0,
-        0,
-        zc + p.headL * (0.2 - i * 0.14),
-        0.03 + i * 0.006,
-      ),
-    ),
-    ...[1, -1].map((s) =>
-      blade(
-        p.crestL * 0.65,
-        50 * DEG,
-        -s * 22 * DEG,
-        s * 0.05,
-        zc - p.headL * 0.05,
-        0.03,
-      ),
-    ),
   ];
 };
 
-// WING BONE — a beam along -Y with a tapered leading-edge spar
+// WING BONE — a beam along -Y with a spar on its leading edge
 const wingBone = ({ len, w }) => [
   { prim: "box", args: [w * 0.55, len, w], at: [0, -len / 2, -w * 0.1] },
-  {
-    prim: "coneCut",
-    args: [w * 0.32, w * 0.2, len, 14],
-    rot: [["x", Math.PI]],
-    at: [0, 0, w * 0.45],
-  },
+  { prim: "box", args: [w * 0.4, len, w * 0.3], at: [0, -len / 2, w * 0.45] },
 ];
 // HAND — a flat manus plate the primaries ride on
 const handShapes = (p) => [
-  { prim: "box", args: [0.1, p.len, p.w, 0.5, 0.4], at: [0, -p.len / 2, 0] },
-  {
-    prim: "cylinder",
-    args: [0.05, p.len * 0.9, 12],
-    rot: [["x", Math.PI]],
-    at: [0, 0, p.w * 0.45],
-  },
+  { prim: "box", args: [0.1, p.len, p.w, 0.5], at: [0, -p.len / 2, 0] },
 ];
 
 // FEATHER — a sword-shaped vane hanging -Y off its quill pin (its origin), the wing
-// normal along X: a bare quill, then a blade widening toward the tip, then a point.
+// normal along X: a bare quill, then a straight blade, then a point.
 // Each half of a vane section is a sloped box laid on its side, its flat edge on
-// the rachis.
+// the centre line.
 const VANE_T = 0.03;
-const FEATHER_SHAPE = { quill: 0.1, widest: 0.74, rootW: 0.28 }; // fractions of length / width
+const FEATHER_SHAPE = { quill: 0.1, point: 0.74 }; // fractions of length
 // one vane section from y0 down to y1 (y0 > y1), wa wide at y0 and wb at y1: a
 // widening section slopes its halves toward the root, a narrowing one toward the tip
-const vaneSection = (y0, y1, wa, wb) => {
+const vaneSection = (y0, y1, wa, wb, t) => {
   const L = y0 - y1,
     wMax = Math.max(wa, wb),
     slope = 1 - Math.min(wa, wb) / wMax,
     widening = +(wb > wa);
   return [1, -1].map((side) => ({
     prim: "box",
-    args: [VANE_T, wMax / 2, L, slope, 0.2],
+    args: [t, wMax / 2, L, slope],
     rot: [
       ["x", HPI],
       ["z", widening * Math.PI],
@@ -618,8 +501,8 @@ const vaneSection = (y0, y1, wa, wb) => {
   }));
 };
 // the vane's width (fraction of w) is piecewise linear through these knots
-const VANE_KNOTS = [FEATHER_SHAPE.quill, FEATHER_SHAPE.widest, 1];
-const VANE_WIDTHS = [FEATHER_SHAPE.rootW, 1, 0];
+const VANE_KNOTS = [FEATHER_SHAPE.quill, FEATHER_SHAPE.point, 1];
+const VANE_WIDTHS = [1, 1, 0];
 const vaneWidth = (u) => {
   const i = Math.max(
     1,
@@ -629,12 +512,14 @@ const vaneWidth = (u) => {
   return VANE_WIDTHS[i - 1] + (VANE_WIDTHS[i] - VANE_WIDTHS[i - 1]) * t;
 };
 // the vane between fractions a and b of its length
-const vaneSpan = (len, w, a, b) => {
+const vaneSpan = (len, w, a, b, t) => {
   const us = [a, ...VANE_KNOTS.filter((u) => u > a && u < b), b];
   const width = (u) => Math.max(0.001, w * vaneWidth(u));
   return us
     .slice(1)
-    .map((u, i) => vaneSection(-us[i] * len, -u * len, width(us[i]), width(u)));
+    .map((u, i) =>
+      vaneSection(-us[i] * len, -u * len, width(us[i]), width(u), t),
+    );
 };
 const quill = (len, w) => {
   const q = len * FEATHER_SHAPE.quill;
@@ -644,23 +529,13 @@ const quill = (len, w) => {
     at: [0, -q / 2, 0],
   };
 };
-const rachis = (r, h, y) => ({
-  prim: "cylinder",
-  args: [r, h, 8],
-  at: [0, y, 0],
-});
-const vane = ({ len, w }) => {
-  const q = len * FEATHER_SHAPE.quill;
-  return [
-    quill(len, w),
-    vaneSpan(len, w, FEATHER_SHAPE.quill, 1),
-    rachis(0.018, len - q * 0.5, -len),
-  ];
-};
-// COVERT — a plain rectangular blade on its rachis, for the layer over the roots
+const vane = ({ len, w }) => [
+  quill(len, w),
+  vaneSpan(len, w, FEATHER_SHAPE.quill, 1, VANE_T),
+];
+// COVERT — a plain rectangular blade, for the layer over the roots
 const covertShapes = (p) => [
   { prim: "box", args: [VANE_T, p.len, p.w], at: [0, -p.len / 2 - 0.02, 0] },
-  rachis(0.016, p.len, -p.len - 0.02),
 ];
 // PLUME — an under-tail feather: the same vane on a knuckle ring that turns on the
 // fan bolt (the bolt runs along X, through the ring), cut into PLUME_SEGMENTS
@@ -671,10 +546,7 @@ const plumePiece = ({ len, w }, k) => {
   const gap = PLUME_GAP / len;
   const lo = a + gap * +(k > 0);
   const hi = b - gap * +(k < n - 1);
-  return moveRows(
-    [vaneSpan(len, w, lo, hi), rachis(0.018, (hi - lo) * len, -hi * len)],
-    [0, a * len, 0],
-  );
+  return moveRows(vaneSpan(len, w, lo, hi, PLUME_T), [0, a * len, 0]);
 };
 const plumeShapes = (p) => [
   {
@@ -740,19 +612,15 @@ const ribbonRootShapes = (p) => [
 // STREAMER — one link of a trailing ribbon, lying flat (thin along Z) so its
 // lateral pin pitches it up and down
 const streamerShapes = (p) => [
-  { prim: "box", args: [p.w, p.len, 0.03], at: [0, -p.len / 2 - 0.02, 0] },
-  { prim: "cylinder", args: [0.02, p.len, 8], at: [0, -p.len - 0.02, 0] },
+  { prim: "box", args: [p.w, p.len, 0.07], at: [0, -p.len / 2 - 0.02, 0] },
 ];
 
-// OCELLUS — the peacock eye closing a streamer: a stem off its pin, then nested
-// discs (rim, ring, heart, pupil), each smaller, sitting nearer the root, and
-// standing a little prouder of both faces than the one beneath
+// OCELLUS — the eye closing a streamer: a stem off its pin, then a rim disc and a
+// smaller, thicker heart disc set nearer the root, proud of both faces
 const OCELLUS_STEM = 0.12;
 const OCELLUS_RINGS = [
   { r: 1, lift: 0, t: 0.03 },
-  { r: 0.74, lift: 0.08, t: 0.045 },
-  { r: 0.48, lift: 0.16, t: 0.06 },
-  { r: 0.22, lift: 0.22, t: 0.075 },
+  { r: 0.45, lift: 0.16, t: 0.06 },
 ];
 const ocellusShapes = (p) => [
   {
@@ -775,25 +643,13 @@ const thighShapes = (p) => [
     at: [0, -(p.len + 0.06) / 2 + 0.04, 0],
   },
 ];
-// SHIN — a barrel with a hydraulic tendon running down its front to the ankle
+// SHIN — a plain barrel down to the ankle
 const shinShapes = (p) => [
   { prim: "cylinder", args: [p.w / 2, p.len, 14], at: [0, -p.len, 0] },
-  { prim: "cylinder", args: [p.w * 0.6, 0.05, 14], at: [0, -0.12, 0] }, // collar
-  {
-    prim: "cylinder", // tendon rod
-    args: [0.022, p.len * 0.85, 8],
-    at: [0, -p.len * 0.9, p.w * 0.65],
-  },
-  {
-    prim: "cylinder", // tendon cylinder
-    args: [0.035, p.len * 0.35, 10],
-    at: [0, -p.len * 0.4, p.w * 0.65],
-  },
 ];
-// FOOT — the hub the toes splay from: a block with a knuckle ring round it
+// FOOT — the block the toes splay from
 const footShapes = (p) => [
   { prim: "box", args: [p.w, p.h, p.d], at: [0, -p.h / 2, 0] },
-  { prim: "cylinder", args: [p.w * 0.62, 0.04, 16], at: [0, -p.h * 0.75, 0] },
 ];
 // TOE — one phalanx hanging off its knuckle pin
 const toeShapes = (p) => [
@@ -803,11 +659,11 @@ const toeShapes = (p) => [
     at: [0, -(p.len + 0.03) / 2 + 0.01, 0],
   },
 ];
-// CLAW — a hooked talon: its top runs convex down to the point
+// CLAW — a talon wedged down to its point
 const clawShapes = (p) => [
   {
     prim: "box",
-    args: [p.w, p.w * 1.8, p.len, 0.85, 0.6],
+    args: [p.w, p.w * 1.8, p.len, 0.85],
     rot: [["x", HPI]],
     at: [0, -p.len / 2 - 0.01, 0],
   },
